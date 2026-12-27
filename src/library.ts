@@ -197,6 +197,14 @@ export class Library implements Store {
     return normalizePath(`${folder}/${out}${end}`);
   }
 
+  /** Puts a file next to a pack's note, and says where. One with the same name stays. */
+  async saveFile(pack: string, name: string, data: Uint8Array): Promise<string> {
+    const end = /\.[a-z0-9]+$/i.exec(name)?.[0] ?? "";
+    const path = this.free(folderOf(pack), name.slice(0, name.length - end.length), end);
+    await this.app.vault.createBinary(path, data.slice().buffer);
+    return path;
+  }
+
   private async add(path: string, props: Record<string, unknown>, body: string): Promise<void> {
     const file = await this.app.vault.create(path, `---\n${stringifyYaml(props)}---\n${body}`);
     this.read(file, await this.app.vault.read(file));

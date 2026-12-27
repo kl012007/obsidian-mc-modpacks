@@ -30,6 +30,15 @@ In the menu of a pack (three dots), **Update from a file** reads a new export of
 
 This is also how to fill in the versions of a CurseForge pack: choose the jar files from its mods folder.
 
+## Export
+
+In the menu of a pack, **Export as .mrpack** makes a file that the Modrinth app, Prism Launcher and others can install. It is saved next to the pack's note.
+
+- The file has links to the mods on Modrinth, not the mods themselves. So mods from elsewhere can't go in. They are listed, to add them in your launcher.
+- You get exactly the versions on your list. If Modrinth doesn't have one, you choose whether to use the newest that fits, or to leave it out.
+- Mods that are off stay off. All configs go in.
+- The Minecraft version and the version of the platform have to be filled in.
+
 ## Edit, copy and delete
 
 - The **pencil** changes the name, platform, versions, status, look and description. A new name also renames the folder.

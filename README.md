@@ -7,6 +7,7 @@ Your Minecraft modpacks in Obsidian: which platform and version each one uses, i
 - **Every pack** with its Minecraft version, platform (Fabric, Forge, NeoForge, Quilt or Vanilla), pack version and status.
 - **Mod lists** with version, side, category, link and notes. Mods can be switched off without losing them.
 - **Import** from Modrinth (`.mrpack`), CurseForge (`.zip`), Prism and MultiMC instances, or straight from your `.jar` files. Mods, versions and configs are read from them.
+- **Export** as `.mrpack`, to install the pack in the Modrinth app, Prism Launcher and others.
 - **Modrinth search** that only shows mods for your version and platform, and also adds the mods that they need.
 - **Update check** for all mods from Modrinth, which also shows what isn't available for your Minecraft version.
 - **Configs** with colours and search, to copy back after an update.
@@ -50,7 +51,7 @@ Off until you turn it on for a pack. Each release then has a number, a title, no
 
 ## What goes online
 
-Only Modrinth, and only when you search or add mods, check for updates, or import a pack with mods from Modrinth. It then sees your IP address, what you search for, and which mods and Minecraft version you ask about. The pictures in the search come from Modrinth too. **Use Modrinth** in the settings turns all of this off.
+Only Modrinth, and only when you search or add mods, check for updates, export a pack, or import one with mods from Modrinth. It then sees your IP address, what you search for, and which mods and Minecraft version you ask about. The pictures in the search come from Modrinth too. **Use Modrinth** in the settings turns all of this off.
 
 ## Where the data is
 
@@ -66,7 +67,7 @@ In Obsidian 1.16.2 on Linux, with the phone layout that Obsidian can imitate the
 - Releases, the archive, following releases, and manual sync, in the same way.
 - Automatic tests for reading files, versions, changes, releases, Modrinth, and syncing between devices with changes at random and a connection that drops.
 
-**Not tested yet:** a real iPhone or Android phone, Windows and macOS, a real Wi-Fi between separate devices, and packs exported by the real Modrinth, CurseForge, Prism and MultiMC apps. Those were only tested with small files in the same format.
+**Not tested yet:** installing an exported `.mrpack` in a launcher (looking up its files was tried with live answers, the rest with automatic tests), a real iPhone or Android phone, Windows and macOS, a real Wi-Fi between separate devices, and packs exported by the real Modrinth, CurseForge, Prism and MultiMC apps. Those were only tested with small files in the same format.
 
 ## Build
 

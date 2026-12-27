@@ -8,6 +8,7 @@ import { modrinthId, Update } from "../modrinth";
 import type { PackTab, Route } from "./app";
 import { openConfig, openConfigForm } from "./config-sheets";
 import { openShare } from "./device-sheets";
+import { openExport } from "./export-sheet";
 import { openImport } from "./import-sheet";
 import { Button, Chips, cls, confirm, count, dayOf, Empty, Icon, LoaderTag, ModIcon, Notes, Search, Terrain, usePlugin } from "./kit";
 import { openAddMods, openMod } from "./mod-sheets";
@@ -35,6 +36,7 @@ export function PackPage({ pack, tab, go }: Props & { tab: PackTab }) {
     menu.addSeparator();
     menu.addItem((i) => i.setTitle("Copy mod list").setIcon("copy").onClick(() => void plugin.attempt(copy)));
     menu.addItem((i) => i.setTitle("Copy mod list as a table").setIcon("table").onClick(() => void plugin.attempt(async () => (await navigator.clipboard.writeText(writeMods(pack.mods)), new Notice("Table copied")))));
+    menu.addItem((i) => i.setTitle("Export as .mrpack").setIcon("package-check").onClick(() => openExport(plugin, pack.file)));
     menu.addItem((i) => i.setTitle("Duplicate").setIcon("copy-plus").onClick(() => void plugin.attempt(async () => go({ page: "pack", file: await library.duplicate(pack.file) }))));
     menu.addSeparator();
     menu.addItem((i) =>

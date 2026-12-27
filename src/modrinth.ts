@@ -21,7 +21,18 @@ interface Version {
   version_type: "release" | "beta" | "alpha";
   date_published: string;
   dependencies: { project_id: string | null; dependency_type: string }[];
+  files?: ModFile[];
 }
+export interface ModFile {
+  url: string;
+  filename: string;
+  hashes: { sha1: string; sha512: string };
+  size: number;
+  primary: boolean;
+}
+/** A mod with the file to download for it. `version` is what the file is, which differs from the list if `state` is "other". */
+export type Resolved = { mod: Mod; state: "same" | "other"; version: string; file: ModFile } | { mod: Mod; state: "none" };
+
 interface Project {
   id?: string;
   project_id?: string;
@@ -55,6 +66,9 @@ export const modrinthId = (url: string): string => /^https?:\/\/(?:www\.)?modrin
 /** Quilt also runs most Fabric mods. */
 const loadersFor = (loader: Loader, minecraft: string): string[] =>
   loader === "Quilt" ? ["quilt", "fabric"] : loader === "NeoForge" && minecraft === "1.20.1" ? ["neoforge", "forge"] : loader === "Vanilla" ? [] : [loader.toLowerCase()];
+
+/** Resource packs and shaders have other loaders than mods. */
+const isFree = (mod: Mod): boolean => /^(resource pack|shader|data pack)$/i.test(mod.category);
 
 export type Update = { state: "current" } | { state: "update"; version: string } | { state: "missing" } | { state: "unknown" };
 
@@ -147,11 +161,9 @@ export class Modrinth {
   async check(mod: Mod, loader: Loader, minecraft: string): Promise<Update> {
     const id = modrinthId(mod.url);
     if (!id) return { state: "unknown" };
-    // Resource packs and shaders have other loaders than mods.
-    const free = /^(resource pack|shader|data pack)$/i.test(mod.category);
     let list: Version[];
     try {
-      list = await this.versions(id, free ? "Vanilla" : loader, minecraft);
+      list = await this.versions(id, isFree(mod) ? "Vanilla" : loader, minecraft);
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return { state: "unknown" };
       throw e;
@@ -159,14 +171,51 @@ export class Modrinth {
     return judge(mod.version, list, minecraft, this.newest(list));
   }
 
+  /** The file of exactly the version on the list, or else of the newest one that fits the pack. */
+  async resolve(mod: Mod, loader: Loader, minecraft: string): Promise<Resolved> {
+    const id = modrinthId(mod.url);
+    if (!id) return { mod, state: "none" };
+    const kind = isFree(mod) ? "Vanilla" : loader;
+    const fileOf = (v: Version | undefined): ModFile | undefined => {
+      const file = v?.files?.find((f) => f.primary) ?? v?.files?.[0];
+      return file && /^https:\/\/cdn\.modrinth\.com\//.test(file.url) && file.hashes?.sha1 && file.hashes.sha512 ? file : undefined;
+    };
+    const same = (list: Version[]) => list.find((v) => v.version_number === mod.version) ?? list.find((v) => cleanVersion(v.version_number, minecraft) === cleanVersion(mod.version, minecraft));
+    try {
+      const fitting = await this.versions(id, kind, minecraft);
+      let found = mod.version ? same(fitting) : undefined;
+      // Many mods run on a Minecraft version that they weren't marked for.
+      if (!found && mod.version && minecraft) found = same(await this.versions(id, kind, ""));
+      const file = fileOf(found);
+      if (found && file) return { mod, state: "same", version: mod.version, file };
+      const newest = this.newest(fitting);
+      const other = fileOf(newest);
+      return newest && other ? { mod, state: "other", version: cleanVersion(newest.version_number, minecraft), file: other } : { mod, state: "none" };
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return { mod, state: "none" };
+      throw e;
+    }
+  }
+
   /** Checks many mods, a few at a time. */
-  async checkAll(mods: Mod[], loader: Loader, minecraft: string, each: (mod: Mod, update: Update) => void, stopped: () => boolean): Promise<void> {
+  checkAll(mods: Mod[], loader: Loader, minecraft: string, each: (mod: Mod, update: Update) => void, stopped: () => boolean): Promise<void> {
+    return this.some(mods, async (mod) => each(mod, await this.check(mod, loader, minecraft)), stopped);
+  }
+
+  /** In the order of the list. */
+  async resolveAll(mods: Mod[], loader: Loader, minecraft: string, each: () => void, stopped: () => boolean): Promise<Resolved[]> {
+    const out = new Map<Mod, Resolved>();
+    await this.some(mods, async (mod) => (out.set(mod, await this.resolve(mod, loader, minecraft)), each()), stopped);
+    return mods.flatMap((m) => out.get(m) ?? []);
+  }
+
+  private async some(mods: Mod[], run: (mod: Mod) => Promise<void>, stopped: () => boolean): Promise<void> {
     const queue = [...mods];
     let failure: unknown;
     const work = async () => {
       for (let mod = queue.shift(); mod && !failure && !stopped(); mod = queue.shift()) {
         try {
-          each(mod, await this.check(mod, loader, minecraft));
+          await run(mod);
         } catch (e) {
           failure ??= e;
         }
