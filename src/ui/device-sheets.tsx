@@ -22,8 +22,10 @@ function useDevices(): Device[] {
 }
 
 const SAYS: Record<SyncState, string> = {
-  absent: "Modpack Tracker isn't running there",
-  old: "To sync, update Modpack Tracker there to 1.1.0",
+  absent: "Modpack Tracker isn't running there, or it or LAN Link is too old",
+  old: "To sync, update Modpack Tracker there",
+  newer: "To sync, update Modpack Tracker on this device",
+  declined: "Turned down there",
   review: "Has changes for you",
   off: "Connected",
   asked: "Wants to keep packs in sync",
@@ -32,6 +34,9 @@ const SAYS: Record<SyncState, string> = {
   synced: "In sync",
   failed: "Syncing stopped",
 };
+
+/** Nothing can be sent there. */
+const CLOSED: SyncState[] = ["absent", "old", "newer"];
 
 /** On the button there is only room for a few words. */
 const SHORT = { asked: "Sync request", review: "Look at changes", failed: "Sync stopped", syncing: "Syncing…", synced: "In sync", waiting: "Sync waiting", off: "Devices" };
@@ -49,7 +54,7 @@ function Connect() {
     return (
       <div class="mpk-notice">
         <span>
-          {plugin.link === "old" ? "LAN Link is too old. Update it to 0.4.0 or newer." : <>This works over Wi-Fi with the plugin <strong>LAN Link</strong>. In BRAT, choose <strong>Add beta plugin</strong> and enter <code>kl012007/obsidian-lan-link</code>, on both devices.</>}
+          {plugin.link === "old" ? "LAN Link is too old. Update it to 1.0.0 or newer." : <>This works over Wi-Fi with the plugin <strong>LAN Link</strong>. In BRAT, choose <strong>Add beta plugin</strong> and enter <code>kl012007/obsidian-lan-link</code>, on both devices.</>}
         </span>
       </div>
     );
@@ -66,7 +71,7 @@ function Devices({ close }: { close: () => void }) {
   const plugin = usePlugin();
   const devices = useDevices();
   const away = plugin.sync?.away ?? [];
-  const on = (s: SyncState) => ["waiting", "syncing", "synced", "failed", "review"].includes(s);
+  const on = (s: SyncState) => ["waiting", "declined", "syncing", "synced", "failed", "review"].includes(s);
   return (
     <>
       <SheetHead title="Devices">Keep all your packs the same on two devices, or send a single one from its page.</SheetHead>
@@ -80,7 +85,7 @@ function Devices({ close }: { close: () => void }) {
                 <span class="mpk-item-text"><strong>{d.name}</strong><small>{d.state === "review" ? `Has changes for ${count(d.waiting.length, "pack")}` : SAYS[d.state]}</small></span>
                 {d.state === "review" && <Button kind="main" onClick={() => openReview(plugin, d.id)}>Look at changes</Button>}
                 {d.state === "failed" && <Button icon="refresh-cw" label="Try again" onClick={() => plugin.sync.retry(d.id)} />}
-                {d.state !== "absent" && d.state !== "old" && <Button kind={d.state === "asked" ? "main" : "plain"} onClick={() => plugin.sync.setSync(d.id, !on(d.state))}>{on(d.state) ? "Stop syncing" : d.state === "asked" ? "Allow" : "Sync all packs"}</Button>}
+                {!CLOSED.includes(d.state) && <Button kind={d.state === "asked" ? "main" : "plain"} onClick={() => plugin.sync.setSync(d.id, !on(d.state))}>{on(d.state) ? "Stop syncing" : d.state === "asked" ? "Allow" : "Sync all packs"}</Button>}
                 {on(d.state) && (
                   <div class="mpk-device-more">
                     <Chips label={`Changes from ${d.name}`} value={d.manual ? "manual" : "automatic"} onChange={(v) => setManual(plugin, d, v === "manual")} options={[{ value: "automatic", text: "Automatic" }, { value: "manual", text: "Manual" }]} />
@@ -203,8 +208,8 @@ function Share({ file, close }: { file: string; close: () => void }) {
               return (
                 <li key={d.id} class="mpk-device">
                   <span class="mpk-file"><Icon name="smartphone" /></span>
-                  <span class="mpk-item-text"><strong>{d.name}</strong><small aria-live="polite">{d.state === "absent" ? SAYS.absent : following && !d.follows ? "New releases need Modpack Tracker 1.1.0 there" : now || "Connected"}</small></span>
-                  <Button kind="main" icon="send" disabled={d.state === "absent" || (following && !d.follows) || !!now?.startsWith("Waiting")} onClick={() => void send(d)}>Send</Button>
+                  <span class="mpk-item-text"><strong>{d.name}</strong><small aria-live="polite">{CLOSED.includes(d.state) ? SAYS[d.state] : now || "Connected"}</small></span>
+                  <Button kind="main" icon="send" disabled={CLOSED.includes(d.state) || !!now?.startsWith("Waiting")} onClick={() => void send(d)}>Send</Button>
                 </li>
               );
             })}

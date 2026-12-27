@@ -2,7 +2,7 @@
 
 [All pages](README.md)
 
-Everything here goes directly from device to device over Wi-Fi, with no account or server. It needs the plugin [LAN Link](https://github.com/kl012007/obsidian-lan-link) 0.4.0 or newer. Install both plugins on both devices and connect them in LAN Link.
+Everything here goes directly from device to device over Wi-Fi, with no account or server. It needs the plugin [LAN Link](https://github.com/kl012007/obsidian-lan-link) 1.0.0 or newer. Install both plugins on both devices and connect them in LAN Link.
 
 | You want to | Use |
 | --- | --- |
@@ -21,10 +21,11 @@ This is a plain copy, and nothing else is shared afterwards.
 1. Open **Devices** and tap **Sync all packs**.
 2. Tap **Allow** on the other device.
 
-From then on, both have the same packs whenever they are connected. Both need Modpack Tracker 1.1.0 or newer.
+From then on, both have the same packs whenever they are connected. Both need Modpack Tracker 1.2.0 or newer.
 
 - If you change different mods or details on both devices, both changes stay. If you change the same thing, the later one wins, going by the clocks of the devices. A config that loses goes to the trash.
 - A pack, config or version that is deleted on one device goes to the trash on the other. If the other device changed it in the meantime, it comes back instead.
+- If the connection drops, it goes on where it was once both are connected again.
 - Deletions are only noticed while Obsidian is open. A note that disappears in any other way comes back.
 - **Stop syncing** deletes nothing.
 - A device that syncs can change all your packs, so only allow your own.

@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { newMod, PackInfo, SIMPLE, Snapshot } from "../src/pack";
-import { Answer, Bundle, Peer, readMemory, Release, Store, Sync } from "../src/sync";
+import { Engine } from "obsidian-lan-link/src/sync/engine";
+import { Answer, Bundle, readMemory, Release, Store, Sync, syncBefore } from "../src/sync";
 import { ConfigUnit, configKey, Key, mergePacks, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "../src/units";
-import { Wire } from "../src/wire";
 
 const P = "cozy00";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -54,9 +54,10 @@ class Phone {
   release: Release | null = null;
   known: Record<string, Release> = {};
   sync: Sync;
+  engine: Engine<Unit>;
   sent = 0;
-  constructor(readonly name: string, device: string) {
-    this.sync = new Sync(this.disk, readMemory({ device }), (m, to) => this.send(m, to), {
+  constructor(readonly name: string, device: string, saved: object = { device }) {
+    this.sync = new Sync(this.disk, readMemory(saved), {
       changed: () => {}, save: () => {},
       offered: async () => this.answer,
       asked: (p) => void this.asked.push(p.name),
@@ -68,8 +69,10 @@ class Phone {
       release: async (id, have) => (this.release && !have.includes("broken") ? { id, units: { [packKey(id)]: { info: info("Cozy", { version: this.release.version }), mods: [] } }, follow: true } : null),
       following: () => [P],
     }, 1500);
-    this.disk.onChange = () => this.sync.touch();
-    this.disk.onGone = (k) => this.sync.deleted(k);
+    this.engine = new Engine(this.sync.options, { send: (m, to) => this.send(m, to), load: async () => null, save() {}, patience: 1500 });
+    this.sync.engine = () => this.engine;
+    this.disk.onChange = () => this.engine.touch();
+    this.disk.onGone = (k) => this.engine.deleted(k);
   }
   send(m: unknown, to: string) {
     const other = this.peers.get(to);
@@ -77,10 +80,10 @@ class Phone {
     const text = JSON.stringify(m);
     if (text.length > 60_000) throw new Error("Too long");
     this.sent++;
-    setTimeout(() => other.peers.get(this.name) === this && other.sync.receive(JSON.parse(text), { id: this.name, name: this.name }), 1);
+    setTimeout(() => other.peers.get(this.name) === this && other.engine.receive(JSON.parse(text), { id: this.name, name: this.name }), 1);
   }
   tell() {
-    this.sync.setPeers([...this.peers.keys()].map((id): Peer => ({ id, name: id })));
+    this.engine.setPeers([...this.peers.keys()].map((id) => ({ id, name: id })));
   }
   state(other: Phone) {
     return this.sync.devices.find((d) => d.id === other.name)?.state;
@@ -198,7 +201,7 @@ test.concurrent.each([7, 21, 99, 1234])("three devices, with changes at random a
   const [a, b, c] = [new Phone("A", "mmmmmm"), new Phone("B", "bbbbbb"), new Phone("C", "zzzzzz")];
   const on = async (x: Phone, y: Phone) => {
     connect(x, y);
-    await until(() => x.state(y) !== "absent" && y.state(x) !== "absent");
+    await until(() => x.state(y) === "off" && y.state(x) === "off");
     x.sync.setSync(y.name, true);
     y.sync.setSync(x.name, true);
   };
@@ -254,25 +257,14 @@ test("sending one pack asks first", async () => {
 
 test("nobody can send without being asked, and the demo device is ignored", async () => {
   const [a, b] = await pair();
-  expect(await a.sync.wire.transfer("B", "pack abcdef", { id: P, units: {} })).toBe(false);
-  expect(await a.sync.wire.transfer("B", "index", { index: {} })).toBe(false);
-  for (const bad of [null, 1, "x", [], { v: 2 }, { v: 1 }, { v: 1, type: "offer" }, { v: 1, type: "part", id: "x", kind: "index", part: 1, parts: 1e9, data: "" }, { v: 1, type: "got" }, { v: 1, type: "hello", device: "<img>" }]) b.sync.receive(bad, { id: "A", name: "A" });
+  expect(await a.engine.tell("B", "pack abcdef", { id: P, units: {} })).toBe(false);
+  for (const bad of [null, 1, "x", [], { v: 2 }, { v: 1 }, { v: 1, type: "offer" }, { v: 1, type: "part", id: "x", kind: "index", part: 1, parts: 1e9, data: "" }, { v: 1, type: "got" }, { v: 1, type: "hello", device: "<img>" }]) b.engine.receive(bad, { id: "A", name: "A" });
   expect(b.state(a)).toBe("off");
   const alone = new Phone("X", "xxxxxx");
   alone.peers.set("X", alone);
   alone.tell();
   await sleep(20);
   expect(alone.sync.devices[0].state).toBe("absent");
-});
-
-test("a transfer in parts", async () => {
-  let got: unknown;
-  const wires: Wire[] = [];
-  const link = (n: number) => (m: unknown) => void setTimeout(() => wires[1 - n].message(m as Record<string, unknown>, "x"), 0);
-  wires.push(new Wire(link(0), () => {}, () => false), new Wire(link(1), (_, d) => (got = d), () => true));
-  const data = { text: "Ünïcödé 🟩 " + Array.from({ length: 90_000 }, () => Math.random()).join() };
-  expect(await wires[0].transfer("x", "k", data)).toBe(true);
-  expect(got).toEqual(data);
 });
 
 test("merging without having synced before keeps the mods of both", () => {
@@ -389,7 +381,8 @@ test("older versions of the plugin don't sync, so that they can't lose releases"
   const [a, b] = [new Phone("A", "aaaaaa"), new Phone("B", "bbbbbb")];
   a.peers.set("B", b);
   a.tell();
-  a.sync.receive({ v: 1, type: "hello", device: "bbbbbb", sync: true }, { id: "B", name: "B" });
+  await a.engine.ready;
+  a.engine.isOld("B");
   expect(a.state(b)).toBe("old");
   a.sync.setSync("B", true);
   expect(a.state(b)).toBe("old");
@@ -415,8 +408,8 @@ test("new releases only go to devices that may have them, and only come from whe
   await until(() => b.known[P]?.version === "1.1.0");
   expect((await b.sync.getRelease("A", P, []))?.units[packKey(P)]).toMatchObject({ info: { version: "1.1.0" } });
   expect(await b.sync.getRelease("A", P, ["broken"])).toBe(null);
-  c.sync.receive({ v: 1, type: "x" }, { id: "B", name: "B" });
-  c.send({ v: 1, type: "latest", packs: { [P]: { version: "6.6.6", date: "" } } }, "B");
+  await until(() => !!c.engine.devices[0]?.device);
+  expect(await c.engine.tell("B", "latest", { packs: { [P]: { version: "6.6.6", date: "" } } })).toBe(true);
   await sleep(20);
   expect(b.known[P].version).toBe("1.1.0");
 
@@ -444,4 +437,22 @@ test("something that never arrives as it was announced doesn't sync without end"
   const sent = a.sent + b.sent;
   await sleep(300);
   expect(a.sent + b.sent).toBe(sent);
+});
+
+test("what version 1.1.0 remembered goes on, without allowing it again", async () => {
+  const old: PackUnit = { info: info("Cozy"), mods: [newMod({ name: "Sodium", version: "1" }), newMod({ name: "Lithium", version: "1" })] };
+  const gone = configKey(P, "gone");
+  const base = { [packKey(P)]: sumOf("p", old), [gone]: sumOf("c", config("1")) };
+  const saved = (device: string, other: string, name: string) => ({ device, partners: { [`${name}/${other}`]: { name, last: 5, base, packs: { [packKey(P)]: old }, manual: false, skipped: {} } }, gone: {}, followers: {}, sources: {} });
+  const [a, b] = [new Phone("A", "aaaaaa", saved("aaaaaa", "bbbbbb", "B")), new Phone("B", "bbbbbb", { ...saved("bbbbbb", "aaaaaa", "A"), gone: { [gone]: Date.now() } })];
+  const change = (d: Phone, i: number) => d.disk.set(packKey(P), { ...old, mods: old.mods.map((m, n) => (n === i ? { ...m, version: "2" } : m)) });
+  change(a, 0);
+  change(b, 1);
+  a.disk.set(gone, config("1"));
+  connect(a, b);
+  await quiet([a, b]);
+  expect([a.asked, b.asked]).toEqual([[], []]);
+  expect(pack(a).mods.map((m) => m.version)).toEqual(["2", "2"]);
+  expect(a.disk.units.has(gone)).toBe(false);
+  expect(syncBefore(readMemory(null))).toBe(null);
 });

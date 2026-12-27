@@ -1,30 +1,19 @@
 import { App, debounce, ItemView, Modal, Notice, Plugin, PluginSettingTab, requestUrl, Setting, TAbstractFile, TFile, ViewStateResult, WorkspaceLeaf } from "obsidian";
+import { LanLinkClient } from "obsidian-lan-link/src/client";
 import { ComponentChild, h, render } from "preact";
 import { Library, Pack, releaseName } from "./library";
 import { Modrinth, Update } from "./modrinth";
 import type { Mod } from "./pack";
-import { Peer, readMemory, Release, Sync } from "./sync";
+import { readMemory, Release, Sync } from "./sync";
 import { Main, Route } from "./ui/app";
 import { askOffer, openDevices } from "./ui/device-sheets";
 import { openImport } from "./ui/import-sheet";
 import { openPackForm } from "./ui/pack-form";
 import { Context } from "./ui/kit";
+import type { Unit } from "./units";
 
 const VIEW = "modpack-tracker";
-const LINK = "lan-link";
 const MEMORY = "modpack-tracker-sync";
-
-/** The part of LAN Link's API that is used here. See github.com/kl012007/obsidian-lan-link */
-interface LanLink {
-  version: number;
-  open(): void;
-  channel(id: string): {
-    send(data: unknown, to?: string): void;
-    onMessage(cb: (data: unknown, from?: Peer) => void): () => void;
-    /** Came with LAN Link 0.4.0. */
-    onPeers?(cb: (peers: Peer[]) => void): () => void;
-  };
-}
 
 interface Settings {
   folder: string;
@@ -45,9 +34,7 @@ export default class ModpackTracker extends Plugin {
     return { status: answer.status, headers: answer.headers, json: answer.status === 200 ? answer.json : null };
   });
   private sheets = new Set<Modal>();
-  private lanLink: LanLink | null = null;
-  private channel: ReturnType<LanLink["channel"]> | null = null;
-  private detach: (() => void)[] = [];
+  private client: LanLinkClient<Unit> | null = null;
   private listeners = new Set<() => void>();
 
   async onload(): Promise<void> {
@@ -105,10 +92,6 @@ export default class ModpackTracker extends Plugin {
     this.sync = new Sync(
       this.library,
       memory,
-      (message, to) => {
-        if (!this.channel) throw new Error("Not connected");
-        this.channel.send(message, to);
-      },
       {
         changed: () => this.listeners.forEach((run) => run()),
         save: debounce(write, 300),
@@ -135,28 +118,11 @@ export default class ModpackTracker extends Plugin {
         problem: (e) => void this.attempt(() => Promise.reject(e)),
       }
     );
-    this.library.onGone = (keys) => this.sync.deleted(keys);
-    const touch = debounce(() => this.sync.touch(), 1200, true);
-    this.register(this.library.subscribe(touch));
-    this.attach();
-    this.registerEvent(this.app.workspace.on("lan-link:ready" as "quit", () => this.attach()));
-    // LAN Link can be turned off or updated at any time, and says nothing then.
-    this.registerInterval(window.setInterval(() => this.findLink() !== this.lanLink && this.attach(), 2000));
-  }
-
-  private findLink(): LanLink | null {
-    return (this.app as unknown as { plugins: { plugins: Record<string, { api?: LanLink } | undefined> } }).plugins.plugins[LINK]?.api ?? null;
-  }
-  private attach(): void {
-    this.detach.forEach((run) => run());
-    [this.detach, this.channel] = [[], null];
-    this.lanLink = this.findLink();
-    const channel = this.lanLink?.version === 1 ? this.lanLink.channel(this.manifest.id) : null;
-    if (channel?.onPeers) {
-      this.channel = channel;
-      this.detach = [channel.onMessage((data, from) => this.sync.receive(data, from)), channel.onPeers((peers) => this.sync.setPeers(peers))];
-    } else this.sync.setPeers([]);
-    this.listeners.forEach((run) => run());
+    const client = (this.client = new LanLinkClient(this, this.manifest.id, this.sync.options));
+    this.sync.engine = () => client.sync;
+    this.library.onGone = (keys) => client.deleted(keys);
+    this.register(this.library.subscribe(() => client.touch()));
+    client.start();
   }
 
   /** A release that this pack could be updated to. */
@@ -174,11 +140,11 @@ export default class ModpackTracker extends Plugin {
     new Notice(`${pack.info.name} is on ${this.library.pack(pack.file)?.info.version} now`);
   }
 
-  get link(): "missing" | "old" | "ready" {
-    return this.channel ? "ready" : this.lanLink ? "old" : "missing";
+  get link(): "missing" | "off" | "old" | "ready" {
+    return this.client?.state ?? "missing";
   }
   openLink(): void {
-    this.lanLink?.open();
+    this.client?.open();
   }
   /** Called when devices come, go or sync. */
   onDevices(listener: () => void): () => void {
@@ -187,8 +153,6 @@ export default class ModpackTracker extends Plugin {
   }
   onunload(): void {
     this.listeners.clear();
-    this.detach.forEach((run) => run());
-    this.sync?.stop();
     this.sheets.forEach((s) => s.close());
     this.library.stop();
   }
