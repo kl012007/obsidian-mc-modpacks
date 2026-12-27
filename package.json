@@ -1,6 +1,6 @@
 {
   "name": "obsidian-mc-modpacks",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -12,7 +12,7 @@
     "esbuild": "^0.28.2",
     "fflate": "^0.8.4",
     "obsidian": "^1.16.0",
-    "obsidian-lan-link": "github:kl012007/obsidian-lan-link#89ad4491daf55d88b28d06e037cd733b829fdb6a",
+    "obsidian-lan-link": "github:kl012007/obsidian-lan-link#93c69e3d1cbcd380fc9c52d552cc7129929603b3",
     "preact": "^11.3.0",
     "smol-toml": "^1.9.1",
     "typescript": "^7.1.2",

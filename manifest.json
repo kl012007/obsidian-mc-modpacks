@@ -1,7 +1,7 @@
 {
   "id": "modpack-tracker",
   "name": "Modpack Tracker",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "minAppVersion": "1.8.7",
   "description": "Keep track of your Minecraft modpacks: loader, versions, mod lists and configs. Import packs, search Modrinth, and see what changed between versions.",
   "author": "kl012007",
