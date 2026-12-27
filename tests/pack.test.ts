@@ -63,7 +63,7 @@ test("configs with code fences, blank lines and Windows line breaks", () => {
 });
 
 test("a saved version", () => {
-  const s = { version: "1.1.0", date: "2026-12-27", minecraft: "1.21.1", loader: "Fabric" as const, loaderVersion: "0.16.9", note: "Faster.\n\nMuch.", changes: ["Added Sodium 0.6.5", "Removed X"], mods: [mods[0]], configs: [{ path: "config/a.json", sum: "00ff00ff" }] };
+  const s = { version: "1.1.0", date: "2026-12-27", minecraft: "1.21.1", loader: "Fabric" as const, loaderVersion: "0.16.9", note: "Faster.\n\nMuch.", changes: ["Added Sodium 0.6.5", "Removed X"], mods: [mods[0]], configs: [{ path: "config/a.json", sum: "00ff00ff" }], title: "Winter", archived: true, files: [{ path: "config/a.json", text: "{\n## Mods\n}" }] };
   const { note, changes, mods: m, configs, ...props } = s;
   expect(readSnapshot({ ...props, loader_version: s.loaderVersion }, `---\nx: 1\n---\n${writeSnapshotBody(s)}`)).toEqual(s);
   void [note, changes, m, configs];

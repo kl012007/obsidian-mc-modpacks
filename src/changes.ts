@@ -1,4 +1,4 @@
-import type { Loader, Mod } from "./pack";
+import type { Loader, Mod, PackInfo } from "./pack";
 
 export interface State {
   minecraft: string;
@@ -56,6 +56,15 @@ export function compare(before: State, after: State): Change[] {
     sums.delete(c.path);
   }
   for (const path of sums.keys()) out.push({ kind: "config", what: path, to: "removed" });
+  return out;
+}
+
+const DETAILS: [keyof PackInfo, string][] = [["name", "Name"], ["version", "Pack version"], ["status", "Status"], ["biome", "Look"], ["summary", "Description"], ["origin", "Comes from"], ["originVersion", "Follows release"]];
+/** What is different in the details of a pack that `compare` doesn't look at. */
+export function describeInfo(before: PackInfo, after: PackInfo): string[] {
+  const out = DETAILS.filter(([k]) => before[k] !== after[k]).map(([k, name]) => (k === "summary" ? "New description" : `${name} ${before[k] || "?"} → ${after[k] || "?"}`));
+  if (before.releases !== after.releases) out.push(`Turned ${after.releases ? "on" : "off"} releases`);
+  if (before.autoArchive !== after.autoArchive) out.push(`Turned ${after.autoArchive ? "on" : "off"} archiving old versions`);
   return out;
 }
 

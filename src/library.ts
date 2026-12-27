@@ -1,9 +1,9 @@
 import { App, FrontMatterCache, normalizePath, parseYaml, stringifyYaml, TFile, TFolder } from "obsidian";
-import { Change, compare, describe, sortMods, State } from "./changes";
+import { Change, compare, describe, describeInfo, sortMods, State } from "./changes";
 import { guessMod } from "./import";
-import { checksum, Config, fileName, Mod, PackInfo, readConfigBody, readInfo, readMods, readSection, readSnapshot, replaceMods, Snapshot, writeConfigBody, writeInfo, writeSnapshotBody } from "./pack";
-import type { Answer, Bundle, Entry, Store } from "./sync";
-import { ConfigUnit, configKey, Key, newId, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "./units";
+import { checksum, Config, fileName, Mod, PackInfo, readConfigBody, readInfo, readMods, readSection, readSnapshot, replaceMods, SIMPLE, Snapshot, writeConfigBody, writeInfo, writeSnapshotBody } from "./pack";
+import type { Answer, Bundle, Entry, Release, Store } from "./sync";
+import { ConfigUnit, configKey, Key, mergePacks, newId, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "./units";
 import { compareVersions } from "./versions";
 
 export interface ConfigNote extends Config {
@@ -33,6 +33,13 @@ const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIn
 const baseOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1).replace(/\.md$/, "");
 
 export const stateOf = (pack: Pack): State => ({ minecraft: pack.info.minecraft, loader: pack.info.loader, loaderVersion: pack.info.loaderVersion, mods: pack.mods, configs: pack.configs.map(({ path, sum }) => ({ path, sum })) });
+
+/** What a pack is compared with: the version that it is on, or else the newest one that isn't archived. */
+export const baseOfPack = ({ info, snapshots }: Pack): SnapshotNote | undefined => (info.releases ? snapshots.find((s) => s.version === info.version) : undefined) ?? snapshots.find((s) => !s.archived) ?? snapshots[0];
+/** Whether everything of back then can be brought back or sent. Simple versions only note which configs changed. */
+export const isComplete = (s: Snapshot): boolean => s.files.length === s.configs.length;
+export const releaseName = (r: { version: string; date: string }): string => `${r.version} ${r.date}`;
+export const latestOf = (pack: Pack): SnapshotNote | undefined => (pack.info.releases ? pack.snapshots.find((s) => !s.archived && isComplete(s)) : undefined);
 
 /** All modpacks in the vault. The notes are the only place where anything is kept. */
 export class Library implements Store {
@@ -109,7 +116,7 @@ export class Library implements Store {
       const props = parseYaml(yaml) as Record<string, unknown> | null;
       if (!props || typeof props !== "object") return null;
       // Without quotes, YAML takes 1.20 for a number and makes 1.2 of it.
-      for (const [, key, number] of yaml.matchAll(/^(version|minecraft|loader_version):[ \t]*(\d+\.\d+)[ \t]*$/gm)) props[key] = number;
+      for (const [, key, number] of yaml.matchAll(/^(version|minecraft|loader_version|origin_version|title):[ \t]*(\d+\.\d+)[ \t]*$/gm)) props[key] = number;
       return props;
     } catch {
       return null;
@@ -277,30 +284,149 @@ export class Library implements Store {
   }
 
   changes(pack: Pack): Change[] {
-    return pack.snapshots.length ? compare(pack.snapshots[0], stateOf(pack)) : [];
+    const base = baseOfPack(pack);
+    return base ? compare(base, stateOf(pack)) : [];
   }
 
-  /** Sets the pack's version, and keeps its lists as they are now. */
-  async saveVersion(path: string, version: string, note: string): Promise<void> {
-    const pack = this.pack(path);
-    if (!pack) throw new Error("This pack is gone.");
+  private snapshot(pack: Pack, more: { version: string; note?: string; title?: string; archived?: boolean }): Snapshot {
     const now = new Date();
     const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-    const state = stateOf(pack);
-    const snapshot: Snapshot = { ...state, version, date, note, changes: this.changes(pack).map(describe) };
-    await this.addSnapshot(path, snapshot);
+    const files = pack.info.releases ? pack.configs.map((c) => ({ path: c.path, text: c.text })) : [];
+    return { ...stateOf(pack), date, note: "", title: "", archived: false, changes: this.changes(pack).map(describe), files, ...more };
+  }
+
+  /** Sets the pack's version, and keeps its lists as they are now. With releases, also the configs themselves. */
+  async saveVersion(path: string, version: string, note: string, title = ""): Promise<void> {
+    const pack = this.pack(path);
+    if (!pack) throw new Error("This pack is gone.");
+    await this.addSnapshot(path, this.snapshot(pack, { version, note, title }));
     await this.write(path, { props: (props) => writeInfo(props, { ...pack.info, version }) });
+    await this.archiveOld(path, version);
+  }
+
+  // Releases
+
+  async setArchived(files: string[], on: boolean): Promise<void> {
+    for (const file of files)
+      await this.write(file, {
+        props: (props) => {
+          if (on) props.archived = true;
+          else delete props.archived;
+        },
+      });
+  }
+  /** Leaves only the given version out of the archive, if the pack wants that. */
+  private async archiveOld(path: string, version: string): Promise<void> {
+    const pack = this.pack(path);
+    if (pack?.info.releases && pack.info.autoArchive) await this.setArchived(pack.snapshots.filter((s) => s.version !== version && !s.archived).map((s) => s.file), true);
+  }
+  /** Before something replaces the pack: puts it into the archive as it is, if that is turned on and it isn't saved yet. */
+  async keepOld(path: string): Promise<void> {
+    const pack = this.pack(path);
+    if (!pack?.info.releases || !pack.info.autoArchive || !(pack.mods.length || pack.configs.length)) return;
+    if (pack.snapshots.length && !this.changes(pack).length) return;
+    const taken = (v: string) => pack.snapshots.some((s) => s.version === v);
+    const now = pack.info.version || "1.0.0";
+    const day = `${now}+${new Date().toISOString().slice(0, 10)}`;
+    let version = taken(now) ? day : now;
+    for (let n = 2; taken(version); n++) version = `${day}.${n}`;
+    await this.addSnapshot(path, this.snapshot(pack, { version, title: "Saved automatically", archived: true }));
+  }
+
+  /** The newest release of a pack that others can get. */
+  latest(id: string): Release | null {
+    const pack = this.byId(id);
+    const s = pack && latestOf(pack);
+    return s ? { version: s.version, date: s.date } : null;
+  }
+  /** The newest release as a pack of its own, without anything that isn't released yet. `have` are releases that aren't needed. */
+  releaseBundle(id: string, have: string[] = []): Bundle | null {
+    const pack = this.byId(id);
+    const s = pack && latestOf(pack);
+    if (!pack || !s) return null;
+    const info: PackInfo = { ...pack.info, ...SIMPLE, version: s.version, minecraft: s.minecraft, loader: s.loader, loaderVersion: s.loaderVersion };
+    const units: Bundle["units"] = { [packKey(id)]: { info, mods: s.mods } };
+    for (const f of s.files) {
+      const now = pack.configs.find((c) => c.path === f.path);
+      units[configKey(id, f.path)] = { text: f.text, mod: now?.mod ?? guessMod(f.path, s.mods), note: now?.note ?? "" };
+    }
+    for (const r of pack.snapshots) if (!r.archived && isComplete(r) && !have.includes(releaseName(r))) units[versionKey(id, r.version)] = this.get(versionKey(id, r.version))!;
+    return { id, units, follow: true };
+  }
+
+  /** Brings a pack to a newer release. What was changed here since the last one stays, unless the release changes the same thing. */
+  async pull(path: string, { id, units }: Bundle): Promise<void> {
+    await this.prepare();
+    await this.keepOld(path);
+    const pack = this.pack(path);
+    const theirs = units[packKey(id)] as PackUnit | undefined;
+    if (!pack || !theirs) throw new Error("This pack is gone.");
+    const base = pack.snapshots.find((s) => s.version === pack.info.originVersion && !s.archived) ?? pack.snapshots.find((s) => s.version === pack.info.originVersion);
+    const at = (v: Pick<PackInfo, "version" | "minecraft" | "loader" | "loaderVersion">): PackInfo => ({ ...pack.info, version: v.version, minecraft: v.minecraft, loader: v.loader, loaderVersion: v.loaderVersion });
+    const merged = mergePacks(base && { info: at(base), mods: base.mods }, { info: pack.info, mods: pack.mods }, { info: at(theirs.info), mods: theirs.mods }, true);
+    const before = new Map(base?.configs.map((c) => [c.path, c.sum]));
+    const after = new Set<string>();
+    for (const [k, unit] of Object.entries(units)) {
+      const { kind, rest } = readKey(k)!;
+      const key = kind === "c" ? configKey(pack.id, rest) : versionKey(pack.id, rest);
+      if (kind === "v" && this.index().get(key)?.sum !== sumOf("v", unit)) await this.put(key, unit, true);
+      if (kind !== "c") continue;
+      after.add(rest);
+      const mine = pack.configs.find((c) => c.path === rest);
+      const sum = checksum((unit as ConfigUnit).text);
+      // The same, or only changed here.
+      if (mine ? mine.sum === sum || before.get(rest) === sum : before.get(rest) === sum) continue;
+      const { text, mod, note } = unit as ConfigUnit;
+      await this.put(key, { text, mod: mine?.mod || mod, note: mine?.note || note }, !!mine && mine.sum !== before.get(rest));
+    }
+    await this.trash(pack.configs.filter((c) => !after.has(c.path) && before.get(c.path) === c.sum).map((c) => c.file));
+    await this.saveMods(path, () => merged.mods);
+    await this.write(path, { props: (props) => writeInfo(props, { ...merged.info, version: theirs.info.version, originVersion: theirs.info.version }) });
+    await this.archiveOld(path, theirs.info.version);
+  }
+
+  /** What would change here if these pieces were taken over, in words. */
+  preview(id: string, units: Map<Key, Unit | null>): { name: string; state: "new" | "gone" | "changed"; changes: string[] } {
+    const pack = this.byId(id);
+    const unit = units.get(packKey(id)) as PackUnit | null | undefined;
+    if (unit === null) return { name: pack?.info.name ?? "", state: "gone", changes: [] };
+    if (!pack) {
+      const size = (kind: string) => [...units.keys()].filter((k) => k.startsWith(kind)).length;
+      const parts = [[unit?.mods.length ?? 0, "mod"], [size("c:"), "config"], [size("v:"), "saved version"]] as [number, string][];
+      return { name: unit?.info.name ?? "", state: "new", changes: parts.filter(([n]) => n).map(([n, what]) => `Added ${n} ${what}${n === 1 ? "" : "s"}`) };
+    }
+    const info = unit?.info ?? pack.info;
+    const configs = new Map(pack.configs.map((c) => [c.path, c.sum]));
+    const versions: string[] = [];
+    for (const [k, u] of units) {
+      const { kind, rest } = readKey(k)!;
+      if (kind === "c") {
+        const old = pack.configs.find((c) => c.path === rest);
+        if (u && old && checksum((u as ConfigUnit).text) === old.sum) versions.push(`Config ${rest} has another note`);
+        if (u) configs.set(rest, checksum((u as ConfigUnit).text));
+        else configs.delete(rest);
+      }
+      if (kind === "v") versions.push(!u ? `Removed version ${rest}` : pack.snapshots.some((s) => s.version === rest) ? ((u as Snapshot).archived ? `Version ${rest} goes to the archive` : `Version ${rest} was edited`) : `Added version ${rest}`);
+    }
+    const after: State = { minecraft: info.minecraft, loader: info.loader, loaderVersion: info.loaderVersion, mods: unit?.mods ?? pack.mods, configs: [...configs].map(([path, sum]) => ({ path, sum })) };
+    const changes = [...describeInfo(pack.info, info), ...compare(stateOf(pack), after).map(describe), ...versions];
+    return { name: pack.info.name, state: "changed", changes: changes.length ? changes : ["Details of some mods, such as notes or categories, are different"] };
   }
 
   private async addSnapshot(pack: string, s: Snapshot): Promise<void> {
     const folder = `${folderOf(pack)}/Versions`;
     await this.folder(folder);
-    await this.add(this.free(folder, fileName(s.version)), { type: "modpack-version", version: s.version, date: s.date, minecraft: s.minecraft, loader: s.loader, loader_version: s.loaderVersion }, writeSnapshotBody(s));
+    await this.add(this.free(folder, fileName(s.version)), { type: "modpack-version", version: s.version, date: s.date, minecraft: s.minecraft, loader: s.loader, loader_version: s.loaderVersion, ...(s.title && { title: s.title }), ...(s.archived && { archived: true }) }, writeSnapshotBody(s));
     this.group();
   }
 
-  /** The mod list, loader and Minecraft version of back then. Configs stay, because only their checksums were kept. */
+  /** The mod list, loader and Minecraft version of back then. Releases bring back their configs too, and simple versions leave them. */
   async restore(path: string, s: Snapshot): Promise<void> {
+    await this.keepOld(path);
+    if (s.files.length && isComplete(s)) {
+      await this.trash((this.pack(path)?.configs ?? []).filter((c) => s.files.every((f) => f.path !== c.path)).map((c) => c.file));
+      await this.saveConfigs(path, s.files);
+    }
     await this.write(path, {
       body: (text) => replaceMods(text, s.mods),
       props: (props) => {
@@ -315,7 +441,7 @@ export class Library implements Store {
   async duplicate(path: string): Promise<string> {
     const pack = this.pack(path);
     if (!pack) throw new Error("This pack is gone.");
-    return this.create({ ...pack.info, name: `${pack.info.name} copy` }, pack.mods, pack.configs.map(({ path: p, text }) => ({ path: p, text })));
+    return this.create({ ...pack.info, ...SIMPLE, name: `${pack.info.name} copy` }, pack.mods, pack.configs.map(({ path: p, text }) => ({ path: p, text })));
   }
 
   /** What deleting the pack puts in the trash. */
@@ -424,16 +550,28 @@ export class Library implements Store {
     if (!id) throw new Error("This pack is gone.");
     const units: Bundle["units"] = {};
     for (const key of this.index().keys()) if (readKey(key)?.id === id) units[key] = this.get(key)!;
+    const { info, mods } = units[packKey(id)] as PackUnit;
+    units[packKey(id)] = { info: { ...info, ...SIMPLE }, mods };
     return { id, units };
   }
 
+  /** The pack that someone else knows by this id. */
   has(id: string): Pack | undefined {
-    return this.byId(id);
+    return this.byId(id) ?? this.packs.find((p) => p.info.originId === id);
   }
 
-  /** Saves a pack that someone sent. Gives back its note. */
-  async receive({ id, units }: Bundle, as: Answer): Promise<string> {
-    const mine = as === "new" && this.byId(id) ? newId() : id;
+  /** Saves a pack that someone sent. With `follow`, it gets their new releases later. Gives back its note. */
+  async receive(bundle: Bundle, as: Answer, from = ""): Promise<string> {
+    const { id, units, follow } = bundle;
+    const old = as === "update" ? this.has(id) : undefined;
+    if (old && follow && old.info.originId === id) return (await this.pull(old.file, bundle), old.file);
+    if (old) await this.keepOld(old.file);
+    // One that follows someone is a pack of its own, so that syncing never mixes the two.
+    const mine = old ? old.id : follow || this.byId(id) ? newId() : id;
+    const sent = units[packKey(id)] as PackUnit;
+    const { releases, autoArchive, origin, originId, originVersion } = old?.info ?? { ...SIMPLE };
+    const extra = follow ? { releases: true, autoArchive, origin: from, originId: id, originVersion: sent.info.version } : { releases, autoArchive, origin, originId, originVersion };
+    units[packKey(id)] = { info: { ...sent.info, ...extra }, mods: sent.mods };
     const order = (k: Key) => (k.startsWith("p:") ? 0 : 1);
     for (const [k, unit] of Object.entries(units).sort(([a], [b]) => order(a) - order(b))) {
       const { kind, rest } = readKey(k)!;

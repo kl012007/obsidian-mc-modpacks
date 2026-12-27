@@ -1,7 +1,7 @@
 import { Menu, Notice } from "obsidian";
 import { useRef, useState } from "preact/hooks";
 import { describe } from "../changes";
-import type { ConfigNote, Pack, SnapshotNote } from "../library";
+import { baseOfPack, ConfigNote, Pack, SnapshotNote } from "../library";
 import { Mod, writeMods } from "../pack";
 import { LOOKS } from "../terrain";
 import { modrinthId, Update } from "../modrinth";
@@ -9,10 +9,11 @@ import type { PackTab, Route } from "./app";
 import { openConfig, openConfigForm } from "./config-sheets";
 import { openShare } from "./device-sheets";
 import { openImport } from "./import-sheet";
-import { Button, Chips, cls, confirm, count, Empty, Icon, LoaderTag, ModIcon, Search, Terrain, usePlugin } from "./kit";
+import { Button, Chips, cls, confirm, count, dayOf, Empty, Icon, LoaderTag, ModIcon, Notes, Search, Terrain, usePlugin } from "./kit";
 import { openAddMods, openMod } from "./mod-sheets";
 import { openPackForm } from "./pack-form";
-import { openSaveVersion } from "./version-sheet";
+import { Releases, versionMenu } from "./releases";
+import { openReleaseSettings, openSaveVersion } from "./version-sheet";
 
 type Props = { pack: Pack; go: (r: Route) => void };
 
@@ -30,6 +31,7 @@ export function PackPage({ pack, tab, go }: Props & { tab: PackTab }) {
     const menu = new Menu();
     menu.addItem((i) => i.setTitle("Update from a file").setIcon("import").onClick(() => openImport(plugin, pack.file)));
     menu.addItem((i) => i.setTitle("Open the note").setIcon("file-text").onClick(() => void plugin.openNote(pack.file)));
+    menu.addItem((i) => i.setTitle("Releases").setIcon("tag").onClick(() => openReleaseSettings(plugin, pack.file)));
     menu.addSeparator();
     menu.addItem((i) => i.setTitle("Copy mod list").setIcon("copy").onClick(() => void plugin.attempt(copy)));
     menu.addItem((i) => i.setTitle("Copy mod list as a table").setIcon("table").onClick(() => void plugin.attempt(async () => (await navigator.clipboard.writeText(writeMods(pack.mods)), new Notice("Table copied")))));
@@ -46,7 +48,7 @@ export function PackPage({ pack, tab, go }: Props & { tab: PackTab }) {
     );
     menu.showAtMouseEvent(e);
   };
-  const tabs: [PackTab, string, number][] = [["mods", "Mods", pack.mods.length], ["configs", "Configs", pack.configs.length], ["versions", "Versions", pack.snapshots.length]];
+  const tabs: [PackTab, string, number][] = [["mods", "Mods", pack.mods.length], ["configs", "Configs", pack.configs.length], ["versions", info.releases ? "Releases" : "Versions", pack.snapshots.length]];
 
   return (
     <div class="mpk-page is-pack" style={{ "--tint": LOOKS[info.biome].tint }}>
@@ -77,7 +79,7 @@ export function PackPage({ pack, tab, go }: Props & { tab: PackTab }) {
           </button>
         ))}
       </nav>
-      {tab === "mods" ? <Mods pack={pack} /> : tab === "configs" ? <Configs pack={pack} /> : <Versions pack={pack} />}
+      {tab === "mods" ? <Mods pack={pack} /> : tab === "configs" ? <Configs pack={pack} /> : info.releases ? <Releases pack={pack} /> : <Versions pack={pack} />}
     </div>
   );
 }
@@ -232,7 +234,7 @@ function Configs({ pack }: { pack: Pack }) {
 function Versions({ pack }: { pack: Pack }) {
   const plugin = usePlugin();
   const changes = plugin.library.changes(pack);
-  const newest = pack.snapshots[0];
+  const newest = baseOfPack(pack);
   return (
     <section>
       <div class="mpk-now">
@@ -246,6 +248,7 @@ function Versions({ pack }: { pack: Pack }) {
       <ol class="mpk-timeline">
         {pack.snapshots.map((s) => <Version key={s.file} pack={pack} s={s} />)}
       </ol>
+      <button type="button" class="mpk-link" onClick={() => openReleaseSettings(plugin, pack.file)}>Use releases instead<span class="mpk-quiet">With titles, notes, configs and an archive</span></button>
     </section>
   );
 }
@@ -268,26 +271,15 @@ export function ChangeList({ changes }: { changes: string[] }) {
 function Version({ pack, s }: { pack: Pack; s: SnapshotNote }) {
   const plugin = usePlugin();
   const [open, setOpen] = useState(false);
-  const day = new Date(s.date);
-  const more = (e: MouseEvent) => {
-    const menu = new Menu();
-    menu.addItem((i) => i.setTitle("Open the note").setIcon("file-text").onClick(() => void plugin.openNote(s.file)));
-    menu.addItem((i) =>
-      i.setTitle("Go back to this version").setIcon("history").onClick(() =>
-        confirm(plugin, `Go back to ${s.version}?`, `The mod list, Minecraft version and platform will be as they were in ${s.version}. Configs stay as they are.${plugin.library.changes(pack).length ? " Changes that you haven't saved as a version are lost." : ""}`, "Go back", () => plugin.library.restore(pack.file, s), "main")
-      )
-    );
-    menu.addItem((i) => i.setTitle("Delete").setIcon("trash-2").setWarning(true).onClick(() => confirm(plugin, `Delete version ${s.version}?`, "Its note goes to the trash. The pack stays as it is.", "Delete", () => plugin.library.trash([s.file]))));
-    menu.showAtMouseEvent(e);
-  };
   return (
     <li>
       <header>
         <strong class="mpk-mono">{s.version}</strong>
-        <span>{isNaN(+day) ? s.date : day.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}</span>
-        <button type="button" class="mpk-more" aria-label={`More for ${s.version}`} onClick={more}><Icon name="more-horizontal" /></button>
+        <span>{dayOf(s.date)}</span>
+        <button type="button" class="mpk-more" aria-label={`More for ${s.version}`} onClick={(e) => versionMenu(e, plugin, pack, s)}><Icon name="more-horizontal" /></button>
       </header>
-      {s.note && <p>{s.note}</p>}
+      {s.title && <h3>{s.title}</h3>}
+      {s.note && <Notes text={s.note} />}
       {s.changes.length > 0 && <ChangeList changes={s.changes} />}
       <button type="button" class="mpk-link" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? "Hide mods" : `Show ${count(s.mods.length, "mod")}`}<span class="mpk-quiet">Minecraft {s.minecraft}, {s.loader} {s.loaderVersion}</span>

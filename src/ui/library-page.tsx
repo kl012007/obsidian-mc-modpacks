@@ -113,6 +113,7 @@ function Card({ pack, found, open }: { pack: Pack; found: string[]; open: () => 
   const plugin = usePlugin();
   const { info } = pack;
   const changes = plugin.library.changes(pack).length;
+  const release = plugin.newRelease(pack);
   return (
     <button type="button" class="mpk-card" style={{ "--tint": LOOKS[info.biome].tint }} data-status={info.status} onClick={open}>
       <Terrain name={info.name} biome={info.biome} mods={pack.mods.length} height={96} />
@@ -131,7 +132,7 @@ function Card({ pack, found, open }: { pack: Pack; found: string[]; open: () => 
             <>
               <span>{count(pack.mods.length, "mod")}</span>
               <span>{count(pack.configs.length, "config")}</span>
-              {changes > 0 && <span class="is-tinted">{count(changes, "change")}</span>}
+              {release ? <span class="is-tinted">{release.version} is out</span> : changes > 0 && <span class="is-tinted">{count(changes, "change")}</span>}
             </>
           )}
         </span>

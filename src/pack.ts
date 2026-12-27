@@ -30,7 +30,16 @@ export interface PackInfo {
   status: Status;
   biome: Biome;
   summary: string;
+  /** Has a page with releases instead of simple saved versions. */
+  releases: boolean;
+  /** Old versions go to the archive by themselves. */
+  autoArchive: boolean;
+  /** For a pack that follows someone else's releases: whose it is, its id over there, and the release it is on. */
+  origin: string;
+  originId: string;
+  originVersion: string;
 }
+export const SIMPLE = { releases: false, autoArchive: false, origin: "", originId: "", originVersion: "" };
 
 export interface Config {
   /** Where the file is in the game's folder, such as `config/sodium-options.json`. */
@@ -51,6 +60,10 @@ export interface Snapshot {
   mods: Mod[];
   /** Path and a short checksum, to see later which files changed. */
   configs: { path: string; sum: string }[];
+  title: string;
+  archived: boolean;
+  /** The configs themselves. Only releases keep them. */
+  files: { path: string; text: string }[];
 }
 
 export const newMod = (mod: Partial<Mod> & { name: string }): Mod => ({ version: "", side: "Both", category: "", off: false, url: "", note: "", ...mod });
@@ -75,6 +88,11 @@ export function readInfo(name: string, props: Record<string, unknown>): PackInfo
     status: pick(STATUSES, props.status, "Playing"),
     biome: pick(BIOMES, props.biome, biomeFor(name)),
     summary: str(props.summary),
+    releases: props.releases === true,
+    autoArchive: props.archive_old === true,
+    origin: str(props.origin),
+    originId: /^[a-z0-9]{6,40}$/.test(str(props.origin_id)) ? str(props.origin_id) : "",
+    originVersion: str(props.origin_version),
   };
 }
 
@@ -87,6 +105,12 @@ export function writeInfo(props: Record<string, unknown>, info: PackInfo): void 
   props.status = info.status;
   props.biome = info.biome;
   props.summary = info.summary;
+  // Most packs don't use these, and then their notes don't have them.
+  const extra = { releases: info.releases, archive_old: info.autoArchive, origin: info.origin, origin_id: info.originId, origin_version: info.originVersion };
+  for (const [k, v] of Object.entries(extra)) {
+    if (v) props[k] = v;
+    else delete props[k];
+  }
 }
 
 export function hash(text: string): number {
@@ -224,12 +248,47 @@ export function readConfigBody(note: string): string {
   return lines.slice(start + 1, end < 0 ? undefined : end).join("\n");
 }
 
+/** The note stands before our own sections, so its headings have to be smaller than theirs, and its code blocks closed. */
+export function tidyNote(note: string): string {
+  const out = note.replace(/\r\n/g, "\n").trim().replace(/^#{1,2}(?=\s)/gm, "###");
+  let fence = "";
+  const lines = out.split("\n").map((line) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!mark) return line;
+    if (fence) {
+      if (mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = "";
+      return line;
+    }
+    fence = mark[1];
+    // Other plugins run code blocks with names such as `dataviewjs`, and this note can come from someone else.
+    return Object.values(LANGUAGES).includes(mark[2].trim()) ? line : fence;
+  });
+  return [...lines, ...(fence ? [fence] : [])].join("\n");
+}
+
+function readFiles(section: string): { path: string; text: string }[] {
+  const lines = section.split("\n");
+  const files: { path: string; text: string }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const path = /^### (.+)$/.exec(lines[i])?.[1].trim();
+    if (!path) continue;
+    while (i + 1 < lines.length && !lines[i + 1].trim()) i++;
+    const fence = /^`{3,}/.exec(lines[i + 1] ?? "")?.[0];
+    if (!fence) continue;
+    const end = lines.findIndex((l, n) => n > i + 1 && l.startsWith(fence) && !l.replace(/^`+/, "").trim());
+    files.push({ path, text: lines.slice(i + 2, end < 0 ? undefined : end).join("\n") });
+    i = end < 0 ? lines.length : end;
+  }
+  return files;
+}
+
 export function writeSnapshotBody(s: Snapshot): string {
   const parts: string[] = [];
-  if (s.note.trim()) parts.push(s.note.trim());
+  if (s.note.trim()) parts.push(tidyNote(s.note));
   if (s.changes.length) parts.push(`## Changes\n\n${s.changes.map((c) => `- ${c}`).join("\n")}`);
   parts.push(`## Mods\n\n${writeMods(s.mods)}`);
   if (s.configs.length) parts.push(`## Configs\n\n${table(["Path", "Checksum"], s.configs.map((c) => [cell(c.path), c.sum]))}`);
+  if (s.files.length) parts.push(`## Config files\n\n${s.files.map((f) => `### ${f.path}\n\n${writeConfigBody(f.path, f.text)}`).join("\n")}`);
   return `${parts.join("\n\n")}\n`;
 }
 
@@ -242,10 +301,13 @@ export function readSnapshot(props: Record<string, unknown>, text: string): Snap
     minecraft: str(props.minecraft),
     loader: asLoader(props.loader),
     loaderVersion: str(props.loader_version),
-    note: (first < 0 ? body : body.slice(0, first)).trim(),
+    note: tidyNote(first < 0 ? body : body.slice(0, first)),
     changes: readSection(text, "Changes").split("\n").flatMap((l) => /^[-*] (.*)$/.exec(l)?.[1] ?? []),
     mods: readMods(readSection(text, "Mods")),
     configs: readTable(readSection(text, "Configs")).map((r) => ({ path: r.path ?? "", sum: r.checksum ?? "" })),
+    title: str(props.title),
+    archived: props.archived === true,
+    files: readFiles(readSection(text, "Config files")),
   };
 }
 

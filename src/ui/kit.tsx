@@ -10,6 +10,11 @@ export const usePlugin = (): ModpackTracker => useContext(Context);
 export const cls = (...names: (string | false | null | undefined)[]): string => names.filter(Boolean).join(" ");
 export const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
 
+export function dayOf(date: string): string {
+  const day = new Date(date);
+  return isNaN(+day) ? date : day.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
 export function Icon({ name }: { name: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -165,6 +170,44 @@ export function SheetHead({ title, children }: { title: string; children?: Compo
       {children && <p>{children}</p>}
     </header>
   );
+}
+
+/** Bold, code and links in a line of a note. */
+function Line({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>)]+)/).map((part, i) => {
+        if (i % 2 === 0) return part;
+        if (part[0] === "`") return <code key={i}>{part.slice(1, -1)}</code>;
+        if (part[0] === "*") return <strong key={i}>{part.slice(2, -2)}</strong>;
+        const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part);
+        return <a key={i} href={link ? link[2] : part} target="_blank" rel="noopener">{link ? link[1] : part}</a>;
+      })}
+    </>
+  );
+}
+/** Release notes with simple Markdown. Not Obsidian's own, because that would also run the code of other plugins, and this can come from someone else. */
+export function Notes({ text }: { text: string }) {
+  const out: ComponentChildren[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const gather = (is: RegExp) => {
+      const from = i;
+      while (i + 1 < lines.length && is.test(lines[i + 1])) i++;
+      return lines.slice(from, i + 1);
+    };
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      const end = lines.findIndex((l, n) => n > i && l.trim().startsWith(fence));
+      out.push(<pre key={i}>{lines.slice(i + 1, end < 0 ? undefined : end).join("\n")}</pre>);
+      i = end < 0 ? lines.length : end;
+    } else if (/^#{1,6}\s/.test(line)) out.push(<h4 key={i}><Line text={line.replace(/^#+\s+/, "").replace(/\s+#+$/, "")} /></h4>);
+    else if (/^\s*[-*+]\s/.test(line)) out.push(<ul key={i}>{gather(/^\s*[-*+]\s/).map((l, n) => <li key={n}><Line text={l.replace(/^\s*[-*+]\s+/, "")} /></li>)}</ul>);
+    else if (/^\s*\d+[.)]\s/.test(line)) out.push(<ol key={i}>{gather(/^\s*\d+[.)]\s/).map((l, n) => <li key={n}><Line text={l.replace(/^\s*\d+[.)]\s+/, "")} /></li>)}</ol>);
+    else if (line.trim()) out.push(<p key={i}><Line text={gather(/^(?!\s*([-*+]|\d+[.)])\s|#{1,6}\s| {0,3}(`{3,}|~{3,}))\s*\S/).join("\n")} /></p>);
+  }
+  return <div class="mpk-notes">{out}</div>;
 }
 
 /** Buttons at the bottom of a window. They stay in sight while the rest scrolls. */

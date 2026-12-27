@@ -1,6 +1,6 @@
 /** The pieces that are compared and sent between devices: a pack with its mods, each config, and each saved version. */
 import { findMod } from "./changes";
-import { asLoader, asSide, BIOMES, checksum, Mod, newMod, PackInfo, readInfo, Snapshot, STATUSES } from "./pack";
+import { asLoader, asSide, BIOMES, checksum, Mod, newMod, PackInfo, readInfo, Snapshot, STATUSES, tidyNote } from "./pack";
 
 export interface PackUnit {
   info: PackInfo;
@@ -25,6 +25,8 @@ export function readKey(key: Key): { kind: "p" | "c" | "v"; id: string; rest: st
 export const newId = (): string => Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => (n % 36).toString(36)).join("");
 
 const INFO = ["name", "version", "minecraft", "loader", "loaderVersion", "status", "biome", "summary"] as const;
+/** Came with 1.1.0. They only count when they are used, so that everything else keeps its checksum. */
+const EXTRA = ["releases", "autoArchive", "origin", "originId", "originVersion"] as const;
 const MOD = ["name", "version", "side", "category", "off", "url", "note"] as const;
 const modLine = (m: Mod): string => JSON.stringify(MOD.map((k) => m[k]));
 const modLines = (mods: Mod[]): string[] => mods.map(modLine).sort();
@@ -33,14 +35,14 @@ const modLines = (mods: Mod[]): string[] => mods.map(modLine).sort();
 export function sumOf(kind: "p" | "c" | "v", unit: Unit): string {
   if (kind === "p") {
     const { info, mods } = unit as PackUnit;
-    return checksum(JSON.stringify([INFO.map((k) => info[k]), modLines(mods)]));
+    return checksum(JSON.stringify([INFO.map((k) => info[k]), modLines(mods), ...(EXTRA.some((k) => info[k]) ? [EXTRA.map((k) => info[k])] : [])]));
   }
   if (kind === "c") {
     const { text, mod, note } = unit as ConfigUnit;
     return checksum(JSON.stringify([checksum(text), mod, note]));
   }
   const s = unit as Snapshot;
-  return checksum(JSON.stringify([s.version, s.date, s.minecraft, s.loader, s.loaderVersion, s.note, s.changes, modLines(s.mods), s.configs.map((c) => [c.path, c.sum]).sort()]));
+  return checksum(JSON.stringify([s.version, s.date, s.minecraft, s.loader, s.loaderVersion, s.note, s.changes, modLines(s.mods), s.configs.map((c) => [c.path, c.sum]).sort(), ...(s.title || s.archived || s.files.length ? [[s.title, s.archived, s.files.map((f) => [f.path, checksum(f.text)]).sort()]] : [])]));
 }
 
 // What comes from another device is checked before anything is done with it.
@@ -57,16 +59,19 @@ export function checkUnit(kind: "p" | "c" | "v", value: unknown): Unit | null {
   if (kind === "v") {
     if (!text(v.version).trim()) return null;
     return {
-      version: text(v.version, 100), date: text(v.date, 40), minecraft: text(v.minecraft, 100), loader: asLoader(v.loader), loaderVersion: text(v.loaderVersion, 100), note: text(v.note, 20_000),
+      version: text(v.version, 100), date: text(v.date, 40), minecraft: text(v.minecraft, 100), loader: asLoader(v.loader), loaderVersion: text(v.loaderVersion, 100), note: tidyNote(text(v.note, 20_000)),
       changes: Array.isArray(v.changes) ? v.changes.slice(0, 10_000).map((c) => text(c)).filter(Boolean) : [],
       mods: checkMods(v.mods),
       configs: list(v.configs).map((c) => ({ path: text(c.path), sum: text(c.sum, 20) })),
+      title: text(v.title, 200).trim(),
+      archived: v.archived === true,
+      files: list(v.files).flatMap((f) => (text(f.path, 500).trim() && typeof f.text === "string" && f.text.length <= 5_000_000 ? [{ path: text(f.path, 500).replace(/\s+/g, " ").trim(), text: f.text }] : [])),
     };
   }
   const info = (v.info ?? {}) as Record<string, unknown>;
   const name = text(info.name, 100).trim();
   if (!name) return null;
-  const known = readInfo(name, { ...info, loader_version: info.loaderVersion });
+  const known = readInfo(name, { ...info, loader_version: info.loaderVersion, archive_old: info.autoArchive, origin_id: info.originId, origin_version: info.originVersion });
   return { info: { ...known, biome: BIOMES.includes(known.biome) ? known.biome : "Plains", status: STATUSES.includes(known.status) ? known.status : "Playing" }, mods: checkMods(v.mods) };
 }
 
@@ -101,5 +106,5 @@ export function mergePacks(base: PackUnit | undefined, mine: PackUnit, theirs: P
     const b = take(before, t);
     if (!b || modLine(b) !== modLine(t)) mods.push(t);
   }
-  return { info: mergeFields(INFO, base?.info, mine.info, theirs.info, theirsNewer), mods };
+  return { info: mergeFields([...INFO, ...EXTRA], base?.info, mine.info, theirs.info, theirsNewer), mods };
 }

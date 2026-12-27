@@ -56,6 +56,7 @@
 .mpk.mpk .mpk-devices[data-state]::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); order: 1; }
 .mpk.mpk .mpk-devices[data-state="synced"]::before { background: var(--color-green); }
 .mpk.mpk .mpk-devices:is([data-state="syncing"], [data-state="asked"], [data-state="waiting"])::before { background: var(--color-orange); }
+.mpk.mpk .mpk-devices[data-state="review"]::before { background: var(--color-blue); }
 .mpk.mpk .mpk-devices[data-state="failed"]::before { background: var(--color-red); }
 
 /* Inputs */
@@ -172,6 +173,7 @@
 .mpk-file { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--m-raised); color: var(--m-soft); }
 .mpk-file.is-synced { color: var(--color-green); }
 .mpk-file:is(.is-asked, .is-waiting, .is-syncing) { color: var(--color-orange); }
+.mpk-file.is-review { color: var(--color-blue); }
 .mpk-file.is-failed { color: var(--color-red); }
 .mpk-device { gap: 12px; padding: 10px 14px; flex-wrap: wrap; }
 .mpk-device .mpk-item-text { flex: 1 1 130px; }
@@ -183,6 +185,7 @@
 /* Versions */
 .mpk-now { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 16px; border: 1px solid var(--m-line); border-radius: var(--m-radius); background: var(--m-raised); }
 .mpk-now > div { flex: 1 1 240px; display: grid; gap: 3px; }
+.mpk-now > .mpk-row { flex: 0 1 auto; display: flex; flex-wrap: nowrap; }
 .mpk-now p { font-size: 14px; color: var(--m-soft); line-height: 1.45; }
 .mpk-now .mpk-changes { flex: 1 1 100%; }
 .mpk-changes { display: grid; gap: 5px; font-size: 14px; }
@@ -208,6 +211,34 @@
 .mpk-old li > span { min-width: 0; overflow-wrap: anywhere; }
 .mpk-old li .mpk-mono { color: var(--m-soft); text-align: end; }
 .mpk-old li.is-off { opacity: 0.6; text-decoration: line-through; }
+
+.mpk-notes { display: grid; gap: 8px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.mpk .mpk-notes :is(ul, ol) { display: grid; gap: 3px; padding-inline-start: 20px; list-style: disc; }
+.mpk .mpk-notes ol { list-style: decimal; }
+.mpk .mpk-notes h4 { margin: 4px 0 0; font-size: 15px; font-weight: 650; }
+.mpk .mpk-notes p { white-space: pre-line; }
+.mpk .mpk-notes pre { margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--code-background); font-size: 13px; }
+
+/* Releases */
+.mpk-release { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--m-line); border-radius: var(--m-radius); grid-template-columns: minmax(0, 1fr); }
+.mpk-release.is-latest { border-inline-start: 4px solid var(--tint); }
+.mpk-release > header { display: flex; align-items: flex-start; gap: 10px; }
+.mpk-release > header h2 { flex: 1; min-width: 0; padding-top: 4px; }
+.mpk-release.is-archived > header h2 { color: var(--m-soft); }
+.mpk-badge { padding: 1px 8px; border: 1px solid var(--m-line); border-radius: 7px; font-size: 12.5px; font-weight: 600; color: var(--m-soft); }
+.mpk-badge.is-latest { border-color: var(--color-green); color: var(--text-success); }
+.mpk-assets { border: 1px solid var(--m-line); border-radius: 10px; overflow: hidden; }
+.mpk-assets > * + * { border-top: 1px solid var(--m-line) !important; }
+.mpk.mpk .mpk-assets .mpk-item { min-height: var(--m-tap); font-size: 14px; font-weight: 550; }
+.mpk-assets .mpk-item > span:not(.mpk-icon) { flex: 1; }
+.mpk-assets .mpk-old { border: 0; border-radius: 0; max-height: 320px; overflow: auto; }
+.mpk.mpk .mpk-archive { width: 100%; justify-content: flex-start; }
+.mpk-archive > span:not(.mpk-icon) { flex: 1; text-align: start; }
+.mpk-notice.is-new { border-color: var(--color-green); }
+.mpk-review { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--m-line); border-radius: var(--m-radius); grid-template-columns: minmax(0, 1fr); }
+.mpk-review .mpk-row { justify-content: flex-end; }
+.mpk-device-more { flex: 1 1 100%; display: grid; gap: 6px; justify-items: start; }
+.mpk-device-more .mpk-chips { max-width: calc(100% + 6px); }
 
 /* Windows */
 .modal.mpk-sheet { width: min(560px, 94vw); max-height: 88vh; padding: 0; }
@@ -275,6 +306,8 @@
 .is-narrow section .mpk-tools > .mpk-row > .mpk-button { flex: 1; }
 .is-narrow .mpk-tools > .mpk-row > .mpk-select { flex: 1; min-width: 0; }
 .is-narrow .mpk-page > .mpk-tools > .mpk-row { flex: 1 1 100%; flex-wrap: nowrap; }
+.is-narrow .mpk-now > .mpk-row { flex: 1 1 100%; }
+.is-narrow .mpk-now > .mpk-row > .is-main { flex: 1; }
 .is-narrow .mpk-item.mpk-item.mpk-item { padding-inline: 12px; }
 
 /* Windows come up from below on phones, close to the thumb. */

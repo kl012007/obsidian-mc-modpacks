@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import type { Pack } from "../library";
 import type ModpackTracker from "../main";
-import { biomeFor, BIOMES, LOADERS, PackInfo, STATUSES } from "../pack";
+import { biomeFor, BIOMES, LOADERS, PackInfo, SIMPLE, STATUSES } from "../pack";
 import { compareVersions } from "../versions";
 import { Actions, Area, Button, Chips, cls, Field, Group, SheetHead, Terrain, Text, usePlugin } from "./kit";
 
@@ -11,7 +11,7 @@ export function openPackForm(plugin: ModpackTracker, pack?: Pack, done?: (file: 
 
 function PackForm({ pack, done, cancel }: { pack?: Pack; done: (file: string) => void; cancel: () => void }) {
   const plugin = usePlugin();
-  const [info, set] = useState<PackInfo>(pack?.info ?? { name: "", version: "1.0.0", minecraft: "", loader: "Fabric", loaderVersion: "", status: "Building", biome: "Plains", summary: "" });
+  const [info, set] = useState<PackInfo>(pack?.info ?? { name: "", version: "1.0.0", minecraft: "", loader: "Fabric", loaderVersion: "", status: "Building", biome: "Plains", summary: "", ...SIMPLE });
   const [picked, setPicked] = useState(!!pack);
   const [busy, setBusy] = useState(false);
   const change = (c: Partial<PackInfo>) => set({ ...info, ...c });
@@ -22,7 +22,11 @@ function PackForm({ pack, done, cancel }: { pack?: Pack; done: (file: string) =>
     if (!info.name.trim() || busy) return;
     setBusy(true);
     const clean = { ...info, biome, name: info.name.trim(), version: info.version.trim(), minecraft: info.minecraft.trim(), loaderVersion: info.loader === "Vanilla" ? "" : info.loaderVersion.trim(), summary: info.summary.trim() };
-    const file = await plugin.attempt(() => (pack ? plugin.library.saveInfo(pack.file, clean) : plugin.library.create(clean, [])));
+    const file = await plugin.attempt(async () => {
+      if (!pack) return plugin.library.create(clean, []);
+      if (clean.version !== pack.info.version) await plugin.library.keepOld(pack.file);
+      return plugin.library.saveInfo(pack.file, clean);
+    });
     setBusy(false);
     if (file) done(file);
   };

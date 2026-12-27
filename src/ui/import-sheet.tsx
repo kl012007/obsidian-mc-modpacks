@@ -4,7 +4,7 @@ import { Found, readFiles } from "../import";
 import { stateOf } from "../library";
 import type ModpackTracker from "../main";
 import { modrinthId } from "../modrinth";
-import { biomeFor, checksum, Loader, LOADERS, PackInfo } from "../pack";
+import { biomeFor, checksum, Loader, LOADERS, PackInfo, SIMPLE } from "../pack";
 import { Actions, Button, Chips, count, Field, Group, Icon, LoaderTag, Search, SheetHead, Switch, Text, usePlugin } from "./kit";
 import { ChangeList } from "./pack-page";
 
@@ -80,7 +80,7 @@ function Import({ into, close, done }: { into?: string; close: () => void; done:
   const hasGame = found.kind !== "Mod files";
   const info: PackInfo = pack
     ? { ...pack.info, ...(hasGame ? { version: found.version || pack.info.version, minecraft: found.minecraft || pack.info.minecraft, loader: found.loader || pack.info.loader, loaderVersion: found.loaderVersion } : {}) }
-    : { name: name.trim(), version: found.version || "1.0.0", minecraft: minecraft.trim(), loader, loaderVersion: loader === found.loader ? found.loaderVersion : "", status: "Playing", biome: biomeFor(name.trim()), summary: found.summary };
+    : { name: name.trim(), version: found.version || "1.0.0", minecraft: minecraft.trim(), loader, loaderVersion: loader === found.loader ? found.loaderVersion : "", status: "Playing", biome: biomeFor(name.trim()), summary: found.summary, ...SIMPLE };
   const merged = pack && mergeMods(pack.mods, found.mods, removeMissing);
   const sums = new Map(pack?.configs.map((c) => [c.path, c.sum]));
   for (const c of chosen) sums.set(c.path, checksum(c.text));
@@ -91,6 +91,7 @@ function Import({ into, close, done }: { into?: string; close: () => void; done:
     setBusy("Saving…");
     const file = await plugin.attempt(async () => {
       if (!pack) return plugin.library.create(info, found.mods, chosen);
+      await plugin.library.keepOld(pack.file);
       await plugin.library.saveMods(pack.file, (mods) => mergeMods(mods, found.mods, removeMissing));
       if (hasGame) await plugin.library.saveInfo(pack.file, info);
       await plugin.library.saveConfigs(pack.file, chosen);

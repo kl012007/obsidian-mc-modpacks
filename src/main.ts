@@ -1,9 +1,9 @@
 import { App, debounce, ItemView, Modal, Notice, Plugin, PluginSettingTab, requestUrl, Setting, TAbstractFile, TFile, ViewStateResult, WorkspaceLeaf } from "obsidian";
 import { ComponentChild, h, render } from "preact";
-import { Library } from "./library";
+import { Library, Pack, releaseName } from "./library";
 import { Modrinth, Update } from "./modrinth";
 import type { Mod } from "./pack";
-import { Peer, readMemory, Sync } from "./sync";
+import { Peer, readMemory, Release, Sync } from "./sync";
 import { Main, Route } from "./ui/app";
 import { askOffer, openDevices } from "./ui/device-sheets";
 import { openImport } from "./ui/import-sheet";
@@ -38,6 +38,8 @@ export default class ModpackTracker extends Plugin {
   ready = false;
   /** What the last check found, by pack and mod. Only kept until Obsidian closes. */
   updates = new Map<string, Map<string, Update>>();
+  /** The newest releases of packs that came from someone else, by their id over there. */
+  releases = new Map<string, Release>();
   modrinth = new Modrinth(async (url) => {
     const answer = await requestUrl({ url, throw: false, headers: { "User-Agent": "modpack-tracker (Obsidian plugin)" } });
     return { status: answer.status, headers: answer.headers, json: answer.status === 200 ? answer.json : null };
@@ -112,8 +114,21 @@ export default class ModpackTracker extends Plugin {
         save: debounce(write, 300),
         offered: (offer, from) => askOffer(this, offer, from),
         asked: (from) => void new Notice(`${from.name} wants to keep modpacks in sync with this device. To allow it, open Devices in Modpacks.`, 12_000),
+        waiting: (from, packs) => void new Notice(`${from.name} has changes for ${packs === 1 ? "a pack" : `${packs} packs`}. To look at them, open Devices in Modpacks.`, 10_000),
+        latest: (id) => this.library.latest(id),
+        release: async (id, have) => this.library.releaseBundle(id, have),
+        following: () => this.library.packs.map((p) => p.info.originId).filter(Boolean),
+        released: (packs, from) => {
+          for (const [id, r] of Object.entries(packs)) {
+            const known = this.releases.get(id);
+            this.releases.set(id, r);
+            const pack = this.library.packs.find((p) => p.info.originId === id && this.newRelease(p));
+            if (pack && (!known || releaseName(known) !== releaseName(r))) new Notice(`${pack.info.name} ${r.version} is out, from ${from.name}`, 8000);
+          }
+          this.listeners.forEach((run) => run());
+        },
         received: async (bundle, as, from) => {
-          const file = await this.library.receive(bundle, as);
+          const file = await this.library.receive(bundle, as, from.name);
           new Notice(`${this.library.pack(file)?.info.name} from ${from.name} is here`);
           await this.open({ page: "pack", file });
         },
@@ -142,6 +157,21 @@ export default class ModpackTracker extends Plugin {
       this.detach = [channel.onMessage((data, from) => this.sync.receive(data, from)), channel.onPeers((peers) => this.sync.setPeers(peers))];
     } else this.sync.setPeers([]);
     this.listeners.forEach((run) => run());
+  }
+
+  /** A release that this pack could be updated to. */
+  newRelease({ info, snapshots }: Pack): Release | null {
+    const r = info.originId ? this.releases.get(info.originId) : undefined;
+    return r && r.version !== info.originVersion && !snapshots.some((s) => releaseName(s) === releaseName(r)) ? r : null;
+  }
+  async getRelease(pack: Pack): Promise<void> {
+    const { originId, origin } = pack.info;
+    const from = this.sync.source(originId);
+    if (!from) throw new Error(`${origin || "The other device"} isn't connected.`);
+    const bundle = await this.sync.getRelease(from.id, originId, pack.snapshots.map(releaseName));
+    if (!bundle) throw new Error(`The release didn't arrive. Try again, or ask ${from.name} to send the pack again.`);
+    await this.sync.quietly(() => this.library.pull(pack.file, bundle));
+    new Notice(`${pack.info.name} is on ${this.library.pack(pack.file)?.info.version} now`);
   }
 
   get link(): "missing" | "old" | "ready" {

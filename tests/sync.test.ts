@@ -1,12 +1,13 @@
 import { expect, test } from "vitest";
-import { newMod, PackInfo } from "../src/pack";
-import { Answer, Bundle, Peer, readMemory, Store, Sync } from "../src/sync";
-import { ConfigUnit, configKey, Key, mergePacks, packKey, PackUnit, readKey, sumOf, Unit } from "../src/units";
+import { newMod, PackInfo, SIMPLE, Snapshot } from "../src/pack";
+import { Answer, Bundle, Peer, readMemory, Release, Store, Sync } from "../src/sync";
+import { ConfigUnit, configKey, Key, mergePacks, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "../src/units";
 import { Wire } from "../src/wire";
 
+const P = "cozy00";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const copy = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
-const info = (name: string, more: Partial<PackInfo> = {}): PackInfo => ({ name, version: "1.0.0", minecraft: "1.21.1", loader: "Fabric", loaderVersion: "", status: "Playing", biome: "Plains", summary: "", ...more });
+const info = (name: string, more: Partial<PackInfo> = {}): PackInfo => ({ name, version: "1.0.0", minecraft: "1.21.1", loader: "Fabric", loaderVersion: "", status: "Playing", biome: "Plains", summary: "", ...SIMPLE, ...more });
 
 class Disk implements Store {
   units = new Map<Key, { unit: Unit; at: number }>();
@@ -49,6 +50,9 @@ class Phone {
   got: [Bundle, Answer][] = [];
   asked: string[] = [];
   problems: unknown[] = [];
+  waits: number[] = [];
+  release: Release | null = null;
+  known: Record<string, Release> = {};
   sync: Sync;
   sent = 0;
   constructor(readonly name: string, device: string) {
@@ -58,6 +62,11 @@ class Phone {
       asked: (p) => void this.asked.push(p.name),
       received: async (b, as) => void this.got.push([b, as]),
       problem: (e) => void this.problems.push(e),
+      waiting: (_, n) => void this.waits.push(n),
+      latest: () => this.release,
+      released: (packs) => void Object.assign(this.known, packs),
+      release: async (id, have) => (this.release && !have.includes("broken") ? { id, units: { [packKey(id)]: { info: info("Cozy", { version: this.release.version }), mods: [] } }, follow: true } : null),
+      following: () => [P],
     }, 1500);
     this.disk.onChange = () => this.sync.touch();
     this.disk.onGone = (k) => this.sync.deleted(k);
@@ -98,7 +107,6 @@ async function synced(first?: string, second?: string) {
   await quiet([a, b]);
   return [a, b];
 }
-const P = "cozy00";
 const pack = (d: Phone) => d.disk.get(packKey(P)) as PackUnit;
 const edit = (d: Phone, change: (p: PackUnit) => void, at?: number) => {
   const p = pack(d);
@@ -229,7 +237,7 @@ test.concurrent.each([7, 21, 99, 1234])("three devices, with changes at random a
 test("sending one pack asks first", async () => {
   const [a, b] = await pair();
   const units = { [packKey(P)]: { info: info("Cozy"), mods: [newMod({ name: "Sodium" })] }, [configKey(P, "a")]: { text: Array.from({ length: 60_000 }, () => Math.random().toString(36)).join("\n"), mod: "", note: "" }, [configKey("other0", "a")]: { text: "", mod: "", note: "" } };
-  const offer = { id: P, name: "Cozy", minecraft: "1.21.1", loader: "Fabric", version: "1", mods: 1, configs: 1, versions: 0 };
+  const offer = { id: P, name: "Cozy", minecraft: "1.21.1", loader: "Fabric", version: "1", mods: 1, configs: 1, versions: 0, follow: false };
   expect(await a.sync.share("B", offer, { id: P, units })).toBe("sent");
   await until(() => b.got.length === 1);
   expect(Object.keys(b.got[0][0].units)).toEqual([packKey(P), configKey(P, "a")]);
@@ -272,4 +280,168 @@ test("merging without having synced before keeps the mods of both", () => {
   const b: PackUnit = { info: info("B"), mods: [newMod({ name: "X", version: "2" }), newMod({ name: "Y" })] };
   const m = mergePacks(undefined, a, b, true);
   expect([m.info.name, m.mods.map((x) => x.name + x.version)]).toEqual(["B", ["X2", "Y"]]);
+});
+
+const text = (d: Phone, path: string) => (d.disk.get(configKey(P, path)) as ConfigUnit | undefined)?.text;
+const config = (t: string): ConfigUnit => ({ text: t, mod: "", note: "" });
+
+test.each([["aaaaaa", "bbbbbb"], ["bbbbbb", "aaaaaa"]])("manual: changes wait until they are accepted, with %s and %s", async (x, y) => {
+  const [a, b] = await synced(x, y);
+  a.disk.set(packKey(P), { info: info("Cozy"), mods: [newMod({ name: "Sodium", version: "1" })] });
+  a.disk.set(configKey(P, "one"), config("1"));
+  a.disk.set(configKey(P, "two"), config("1"));
+  await quiet([a, b]);
+  b.sync.setManual("A", true);
+  await quiet([a, b]);
+
+  // From a, which is held back. From b, which isn't, because a is automatic.
+  edit(a, (p) => void (p.mods[0].version = "2"));
+  a.disk.set(configKey(P, "one"), config("2"));
+  a.disk.drop(configKey(P, "two"));
+  await until(() => b.state(a) === "review" && b.sync.waiting("A", P).size === 3);
+  b.disk.set(configKey(P, "three"), config("b"));
+  await until(() => text(a, "three") === "b");
+  await until(() => b.state(a) === "review" && a.state(b) === "synced");
+  // One more round follows when both sides started at once.
+  await sleep(400);
+  expect([pack(b).mods[0].version, text(b, "one"), text(b, "two")]).toEqual(["1", "1", "1"]);
+  const sent = a.sent + b.sent;
+  await sleep(300);
+  expect(a.sent + b.sent).toBe(sent);
+  expect(b.waits.length).toBeGreaterThan(0);
+
+  // Nothing is lost when they meet again.
+  disconnect(a, b);
+  connect(a, b);
+  await until(() => b.state(a) === "review" && b.sync.waiting("A", P).size === 3);
+  await b.sync.accept("A", [P]);
+  await quiet([a, b]);
+  expect([pack(b).mods[0].version, text(b, "one"), b.disk.units.has(configKey(P, "two"))]).toEqual(["2", "2", false]);
+
+  // Kept as it is here, until it changes again over there.
+  a.disk.set(configKey(P, "one"), config("3"));
+  await until(() => b.state(a) === "review");
+  b.sync.skip("A", P);
+  await until(() => b.state(a) === "synced" && a.state(b) === "synced");
+  disconnect(a, b);
+  connect(a, b);
+  await until(() => b.state(a) === "synced" && a.state(b) === "synced");
+  await sleep(100);
+  expect([text(a, "one"), text(b, "one"), b.sync.devices[0].skipped]).toEqual(["3", "2", 1]);
+  b.sync.unskip("A");
+  await until(() => b.state(a) === "review");
+  b.sync.skip("A", P);
+  a.disk.set(configKey(P, "one"), config("4"));
+  await until(() => b.state(a) === "review");
+
+  // Both changed: accepting puts them together.
+  edit(a, (p) => void p.mods.push(newMod({ name: "From A" })));
+  edit(b, (p) => void p.mods.push(newMod({ name: "From B" })));
+  await until(() => b.sync.waiting("A", P).has(packKey(P)));
+  await sleep(100);
+  expect(pack(b).mods.map((m) => m.name)).not.toContain("From A");
+  await b.sync.accept("A", [P]);
+  await quiet([a, b]);
+  expect(pack(a).mods.map((m) => m.name).sort()).toEqual(["From A", "From B", "Sodium"]);
+
+  // Back to automatic takes what waits.
+  a.disk.drop(packKey(P));
+  await until(() => b.state(a) === "review");
+  expect(b.disk.units.size).toBeGreaterThan(0);
+  b.sync.setManual("A", false);
+  await quiet([a, b]);
+  expect(b.disk.units.size).toBe(0);
+});
+
+test.concurrent.each([[3, true, false], [44, false, true], [505, true, true], [6006, true, true]])("manual with changes at random, seed %i", async (start, manualA, manualB) => {
+  let seed = start;
+  const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const [a, b] = await synced("mmmmmm", "bbbbbb");
+  a.sync.setManual("B", manualA);
+  b.sync.setManual("A", manualB);
+  for (let i = 0; i < 120; i++) {
+    const [d, other] = rnd(2) ? [a, b] : [b, a];
+    const now = d.disk.get(packKey(P)) as PackUnit | undefined;
+    if (!now) d.disk.set(packKey(P), { info: info("Cozy"), mods: [] });
+    else if (rnd(15) === 0) d.disk.drop(packKey(P));
+    else if (rnd(2)) rnd(4) ? d.disk.set(configKey(P, `f${rnd(3)}`), config(String(rnd(50)))) : d.disk.drop(configKey(P, `f${rnd(3)}`));
+    else d.disk.set(packKey(P), { ...now, mods: [...now.mods.filter((m) => m.name !== `Mod ${i % 5}`), newMod({ name: `Mod ${i % 5}`, version: String(rnd(30)) })] });
+    const what = rnd(8);
+    if (what === 0) await d.sync.accept(other.name, [P]);
+    if (what === 1) d.sync.skip(other.name, P);
+    if (rnd(25) === 0) (disconnect(a, b), connect(a, b));
+    if (rnd(2)) await sleep(rnd(12));
+  }
+  const rest = () => until(() => [a.state(b), b.state(a)].every((s) => s === "synced" || s === "review"), 8000);
+  await rest();
+  await sleep(500);
+  await rest();
+  const sent = a.sent + b.sent;
+  await sleep(500);
+  expect(a.sent + b.sent).toBe(sent);
+  // Whatever was skipped or waits, taking everything makes them the same.
+  a.sync.setManual("B", false);
+  b.sync.setManual("A", false);
+  await quiet([a, b]);
+}, 25_000);
+
+test("older versions of the plugin don't sync, so that they can't lose releases", async () => {
+  const [a, b] = [new Phone("A", "aaaaaa"), new Phone("B", "bbbbbb")];
+  a.peers.set("B", b);
+  a.tell();
+  a.sync.receive({ v: 1, type: "hello", device: "bbbbbb", sync: true }, { id: "B", name: "B" });
+  expect(a.state(b)).toBe("old");
+  a.sync.setSync("B", true);
+  expect(a.state(b)).toBe("old");
+  expect(a.asked).toEqual([]);
+});
+
+test("new releases only go to devices that may have them, and only come from where the pack came from", async () => {
+  const [a, b] = await pair();
+  const c = new Phone("C", "cccccc");
+  connect(b, c);
+  const offer = { id: P, name: "Cozy", minecraft: "", loader: "Fabric", version: "1", mods: 0, configs: 0, versions: 0, follow: false };
+  const units = { [packKey(P)]: { info: info("Cozy"), mods: [] } };
+  a.release = { version: "1.1.0", date: "2026-01-01T10:00:00" };
+  await a.sync.share("B", offer, { id: P, units });
+  await until(() => b.got.length === 1);
+  a.sync.announce(P);
+  expect(await b.sync.getRelease("A", P, [])).toBe(null);
+  expect(b.known).toEqual({});
+
+  await a.sync.share("B", { ...offer, follow: true }, { id: P, units, follow: true });
+  await until(() => !!b.sync.source(P));
+  a.sync.announce(P);
+  await until(() => b.known[P]?.version === "1.1.0");
+  expect((await b.sync.getRelease("A", P, []))?.units[packKey(P)]).toMatchObject({ info: { version: "1.1.0" } });
+  expect(await b.sync.getRelease("A", P, ["broken"])).toBe(null);
+  c.sync.receive({ v: 1, type: "x" }, { id: "B", name: "B" });
+  c.send({ v: 1, type: "latest", packs: { [P]: { version: "6.6.6", date: "" } } }, "B");
+  await sleep(20);
+  expect(b.known[P].version).toBe("1.1.0");
+
+  // Asked for again when they meet, and not given any more once it's taken back.
+  disconnect(a, b);
+  a.release = { version: "1.2.0", date: "2026-02-01T10:00:00" };
+  connect(a, b);
+  await until(() => b.known[P].version === "1.2.0");
+  a.sync.unfollow(P, "B/bbbbbb");
+  a.release = { version: "1.3.0", date: "2026-03-01T10:00:00" };
+  a.sync.announce(P);
+  await sleep(20);
+  expect(b.known[P].version).toBe("1.2.0");
+  expect(await b.sync.getRelease("A", P, [])).toBe(null);
+});
+
+test("something that never arrives as it was announced doesn't sync without end", async () => {
+  const [a, b] = await synced();
+  a.disk.set(packKey(P), { info: info("Cozy"), mods: [] });
+  await quiet([a, b]);
+  const s: Snapshot = { version: "1", date: "", minecraft: "", loader: "Fabric", loaderVersion: "", note: "x".repeat(30_000), changes: [], mods: [], configs: [], title: "", archived: false, files: [] };
+  b.disk.set(versionKey(P, "1"), s);
+  await until(() => a.state(b) === "synced" && b.state(a) === "synced");
+  await sleep(200);
+  const sent = a.sent + b.sent;
+  await sleep(300);
+  expect(a.sent + b.sent).toBe(sent);
 });
