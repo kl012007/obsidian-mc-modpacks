@@ -2,7 +2,9 @@
 
 [All pages](README.md)
 
-Everything here goes directly from device to device over Wi-Fi, with no account or server. It needs the plugin [LAN Link](https://github.com/kl012007/obsidian-lan-link) 1.0.0 or newer. Install both plugins on both devices and connect them in LAN Link.
+Everything here goes directly from device to device over Wi-Fi, with no account or server. It needs the plugin [LAN Link](https://github.com/kl012007/obsidian-lan-link) 1.0.0 or newer. Install both plugins on both devices, open **Devices** in Modpack Tracker and tap **Connect**.
+
+With LAN Link 1.1.0 or newer, a device that you connect like this is only for Modpack Tracker, and other plugins can't use it. If you connect in LAN Link instead, turn on Modpack Tracker there, on both devices.
 
 | You want to | Use |
 | --- | --- |

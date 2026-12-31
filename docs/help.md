@@ -4,8 +4,8 @@
 
 | You see | What to do |
 | --- | --- |
-| **No device is connected** | Open LAN Link on both devices and scan the code. Both have to be in the same Wi-Fi with Obsidian open. |
-| **Modpack Tracker isn't running there, or it or LAN Link is too old** | Install both on the other device, turn them on, and update them through BRAT. |
+| **No device is connected for Modpack Tracker** | Tap **Connect** on both devices, show the code on one and scan it on the other. If they are connected already, **Connect** lets you allow the device. Both have to be in the same Wi-Fi with Obsidian open. |
+| **Modpack Tracker isn't running there, or it can't use this device, or something is too old** | Install Modpack Tracker and LAN Link on the other device, turn them on, and update them through BRAT. Then tap **Connect** there and allow this device. |
 | **LAN Link is too old** | Update LAN Link on this device to 1.0.0 or newer. |
 | **To sync, update Modpack Tracker there** | Update it on the other device through BRAT, and LAN Link too. Versions before 1.2.0 sync in another way, so neither syncing nor sending a pack works with them. Nothing is changed on either device until then. |
 | **To sync, update Modpack Tracker on this device** | The other device has a newer version that keeps things this one doesn't know. |

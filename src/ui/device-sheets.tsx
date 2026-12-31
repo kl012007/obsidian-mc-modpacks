@@ -22,7 +22,7 @@ function useDevices(): Device[] {
 }
 
 const SAYS: Record<SyncState, string> = {
-  absent: "Modpack Tracker isn't running there, or it or LAN Link is too old",
+  absent: "Modpack Tracker isn't running there, or it can't use this device, or something is too old",
   old: "To sync, update Modpack Tracker there",
   newer: "To sync, update Modpack Tracker on this device",
   declined: "Turned down there",
@@ -61,7 +61,7 @@ function Connect() {
   }
   return (
     <div class="mpk-notice">
-      <span>No device is connected. Open LAN Link on both devices and scan the code.</span>
+      <span>No device is connected for Modpack Tracker. Tap Connect on both devices, show the code on one and scan it on the other.</span>
       <Button icon="scan-qr-code" onClick={() => plugin.openLink()}>Connect</Button>
     </div>
   );
