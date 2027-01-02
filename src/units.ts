@@ -75,6 +75,28 @@ export function checkUnit(kind: "p" | "c" | "v", value: unknown): Unit | null {
   return { info: { ...known, biome: BIOMES.includes(known.biome) ? known.biome : "Plains", status: STATUSES.includes(known.status) ? known.status : "Playing" }, mods: checkMods(v.mods) };
 }
 
+/** What someone gets to see of a pack that is sent to them. */
+export interface Limits {
+  configs: boolean;
+  /** What you wrote about single mods and configs. */
+  notes: boolean;
+}
+/** The pieces of a pack for a friend. The archive is never among them, as it also has what was never released. */
+export function limitUnits(units: Record<Key, Unit>, { configs, notes }: Limits): Record<Key, Unit> {
+  const plain = (mods: Mod[]) => (notes ? mods : mods.map((m) => ({ ...m, note: "" })));
+  const out: Record<Key, Unit> = {};
+  for (const [k, unit] of Object.entries(units)) {
+    const kind = readKey(k)?.kind;
+    if (kind === "p") out[k] = { ...(unit as PackUnit), mods: plain((unit as PackUnit).mods) };
+    if (kind === "c" && configs) out[k] = { ...(unit as ConfigUnit), ...(notes ? {} : { note: "" }) };
+    if (kind === "v" && !(unit as Snapshot).archived) {
+      const s = unit as Snapshot;
+      out[k] = { ...s, mods: plain(s.mods), ...(configs ? {} : { configs: [], files: [], changes: s.changes.filter((c) => !/^Config .* (added|changed|removed)$/.test(c)) }) };
+    }
+  }
+  return out;
+}
+
 /** Each field on its own: whoever changed it wins, and if both did, the newer one. */
 function mergeFields<T extends object>(keys: readonly (keyof T)[], base: T | undefined, mine: T, theirs: T, theirsNewer: boolean): T {
   const out = { ...mine };

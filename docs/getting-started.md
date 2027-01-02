@@ -39,4 +39,4 @@ The last one is also in the menu of a note, as **Show as a modpack**.
 | Folder for new modpacks | Where new packs go, normally `Modpacks`. Packs that you have stay where they are. |
 | Use Modrinth | Search, update checks and mod names from Modrinth. Without it, the plugin never goes online. |
 
-Settings for releases belong to each pack, and automatic or manual sync to each device.
+Settings for releases belong to each pack, automatic or manual sync to each of your devices, and [what friends can do](sync.md#my-devices-and-friends) to each friend.

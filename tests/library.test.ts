@@ -1,7 +1,7 @@
 import type { App } from "obsidian";
 import { expect, test, vi } from "vitest";
 import { Library } from "../src/library";
-import { newMod, PackInfo, SIMPLE, tidyNote } from "../src/pack";
+import { checksum, newMod, PackInfo, SIMPLE, tidyNote } from "../src/pack";
 import { ConfigUnit, configKey, packKey, PackUnit, versionKey } from "../src/units";
 
 const { File, Folder } = vi.hoisted(() => {
@@ -166,4 +166,24 @@ test("what waits is described in words", async () => {
   });
   expect(l.preview("other0", new Map([[packKey("other0"), unit]]))).toEqual({ name: "Cozy", state: "new", changes: ["Added 1 mod"] });
   expect(l.preview(id, new Map([[packKey(id), null]])).state).toBe("gone");
+});
+
+test("what a friend keeps isn't lost here", async () => {
+  const { library: l, trash } = vault();
+  const noted = (version: string, note: string) => [newMod({ name: "Sodium", version, note })];
+  const file = await l.receive({ id: "friend00", follow: true, units: { [packKey("friend00")]: { info: info(), mods: noted("1", "") }, [configKey("friend00", "a")]: { text: "1", mod: "", note: "" }, [versionKey("friend00", "1.0.0")]: { version: "1.0.0", date: "", minecraft: "1.21.1", loader: "Fabric", loaderVersion: "0.16", note: "", changes: [], mods: noted("1", ""), configs: [{ path: "a", sum: checksum("1") }], title: "", archived: false, files: [{ path: "a", text: "1" }] } } }, "new", "Friend");
+  await l.saveMods(file, () => noted("1", "mine"));
+  await l.receive({ id: "friend00", follow: true, limits: { configs: false, notes: false }, units: { [packKey("friend00")]: { info: info({ version: "1.1.0" }), mods: noted("2", "") }, [versionKey("friend00", "1.0.0")]: { version: "1.0.0", date: "", minecraft: "1.21.1", loader: "Fabric", loaderVersion: "0.16", note: "", changes: [], mods: noted("1", ""), configs: [], title: "", archived: false, files: [] } } }, "update", "Friend");
+  expect(l.pack(file)!.mods).toMatchObject([{ version: "2", note: "mine" }]);
+  expect(show(l, file)).toMatchObject({ version: "1.1.0", configs: { a: "1" } });
+  expect(l.pack(file)!.snapshots.find((s) => s.version === "1.0.0")!.files.length).toBe(1);
+  expect(trash).toEqual([]);
+
+  // A plain copy, over one that is here.
+  const other = await l.receive({ id: "plain000", units: { [packKey("plain000")]: { info: info({ name: "Plain" }), mods: noted("1", "") }, [configKey("plain000", "a")]: { text: "1", mod: "", note: "mine" } } }, "new");
+  await l.saveMods(other, () => noted("1", "mine"));
+  await l.receive({ id: "plain000", limits: { configs: true, notes: false }, units: { [packKey("plain000")]: { info: info({ name: "Plain" }), mods: noted("2", "") }, [configKey("plain000", "a")]: { text: "1", mod: "", note: "" } } }, "update");
+  expect(l.pack(other)!.mods).toMatchObject([{ version: "2", note: "mine" }]);
+  expect(l.pack(other)!.configs).toMatchObject([{ note: "mine" }]);
+  expect(trash).toEqual([]);
 });

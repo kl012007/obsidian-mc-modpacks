@@ -238,6 +238,12 @@
 .mpk-review { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--m-line); border-radius: var(--m-radius); grid-template-columns: minmax(0, 1fr); }
 .mpk-review .mpk-row { justify-content: flex-end; }
 .mpk-device-more { flex: 1 1 100%; display: grid; gap: 6px; justify-items: start; }
+.mpk-part { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--m-tap); }
+.mpk.mpk .mpk-part h3 { margin: 0; font-size: 16px; font-weight: 620; }
+.mpk.mpk .mpk-choice { display: flex; align-items: center; gap: 12px; width: 100%; height: auto; padding: 12px 14px; border: 1px solid var(--m-line); border-radius: var(--m-radius); background: var(--background-primary); text-align: start; white-space: normal; cursor: pointer; }
+.mpk.mpk .mpk-choice:hover { background: var(--m-hover); }
+.mpk.mpk .mpk-choice.is-on { border-color: var(--interactive-accent); }
+.mpk-choice .mpk-item-text small { display: block; }
 .mpk-device-more .mpk-chips { max-width: calc(100% + 6px); }
 
 /* Windows */

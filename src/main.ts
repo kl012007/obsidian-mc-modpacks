@@ -6,7 +6,7 @@ import { Modrinth, Update } from "./modrinth";
 import type { Mod } from "./pack";
 import { readMemory, Release, Sync } from "./sync";
 import { Main, Route } from "./ui/app";
-import { askOffer, openDevices } from "./ui/device-sheets";
+import { askOffer, openDevices, openWhose } from "./ui/device-sheets";
 import { openImport } from "./ui/import-sheet";
 import { openPackForm } from "./ui/pack-form";
 import { Context } from "./ui/kit";
@@ -96,7 +96,8 @@ export default class ModpackTracker extends Plugin {
         changed: () => this.listeners.forEach((run) => run()),
         save: debounce(write, 300),
         offered: (offer, from) => askOffer(this, offer, from),
-        asked: (from) => void new Notice(`${from.name} wants to keep modpacks in sync with this device. To allow it, open Devices in Modpacks.`, 12_000),
+        asked: (from) => void new Notice(`${from.name} wants to keep modpacks in sync with this device. If it's yours, open Devices in Modpacks to allow it.`, 12_000),
+        arrived: (device, expected) => openWhose(this, device, expected),
         waiting: (from, packs) => void new Notice(`${from.name} has changes for ${packs === 1 ? "a pack" : `${packs} packs`}. To look at them, open Devices in Modpacks.`, 10_000),
         latest: (id) => this.library.latest(id),
         release: async (id, have) => this.library.releaseBundle(id, have),

@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { newMod, PackInfo, SIMPLE, Snapshot } from "../src/pack";
 import { Engine } from "obsidian-lan-link/src/sync/engine";
-import { Answer, Bundle, readMemory, Release, Store, Sync, syncBefore } from "../src/sync";
+import { Answer, Bundle, readMemory, Release, Role, Store, Sync, syncBefore } from "../src/sync";
 import { ConfigUnit, configKey, Key, mergePacks, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "../src/units";
 
 const P = "cozy00";
@@ -49,6 +49,7 @@ class Phone {
   answer: Answer = "new";
   got: [Bundle, Answer][] = [];
   asked: string[] = [];
+  arrived: [string, Role][] = [];
   problems: unknown[] = [];
   waits: number[] = [];
   release: Release | null = null;
@@ -56,17 +57,20 @@ class Phone {
   sync: Sync;
   engine: Engine<Unit>;
   sent = 0;
+  offered = 0;
+  releaseUnits: Bundle["units"] | null = null;
   constructor(readonly name: string, device: string, saved: object = { device }) {
     this.sync = new Sync(this.disk, readMemory(saved), {
       changed: () => {}, save: () => {},
-      offered: async () => this.answer,
+      offered: async () => (this.offered++, this.answer),
       asked: (p) => void this.asked.push(p.name),
+      arrived: (p, as) => void this.arrived.push([p.name, as]),
       received: async (b, as) => void this.got.push([b, as]),
       problem: (e) => void this.problems.push(e),
       waiting: (_, n) => void this.waits.push(n),
       latest: () => this.release,
       released: (packs) => void Object.assign(this.known, packs),
-      release: async (id, have) => (this.release && !have.includes("broken") ? { id, units: { [packKey(id)]: { info: info("Cozy", { version: this.release.version }), mods: [] } }, follow: true } : null),
+      release: async (id, have) => (this.release && !have.includes("broken") ? { id, units: this.releaseUnits ?? { [packKey(id)]: { info: info("Cozy", { version: this.release.version }), mods: [] } }, follow: true } : null),
       following: () => [P],
     }, 1500);
     this.engine = new Engine(this.sync.options, { send: (m, to) => this.send(m, to), load: async () => null, save() {}, patience: 1500 });
@@ -100,6 +104,8 @@ async function pair(first = "aaaaaa", second = "bbbbbb") {
   const [a, b] = [new Phone("A", first), new Phone("B", second)];
   connect(a, b);
   await until(() => a.state(b) === "off" && b.state(a) === "off");
+  a.sync.setRole("B", "mine");
+  b.sync.setRole("A", "mine");
   return [a, b];
 }
 async function synced(first?: string, second?: string) {
@@ -202,6 +208,8 @@ test.concurrent.each([7, 21, 99, 1234])("three devices, with changes at random a
   const on = async (x: Phone, y: Phone) => {
     connect(x, y);
     await until(() => x.state(y) === "off" && y.state(x) === "off");
+    x.sync.setRole(y.name, "mine");
+    y.sync.setRole(x.name, "mine");
     x.sync.setSync(y.name, true);
     y.sync.setSync(x.name, true);
   };
@@ -452,7 +460,133 @@ test("what version 1.1.0 remembered goes on, without allowing it again", async (
   connect(a, b);
   await quiet([a, b]);
   expect([a.asked, b.asked]).toEqual([[], []]);
+  expect([a.sync.role("B"), b.sync.role("A")]).toEqual(["mine", "mine"]);
   expect(pack(a).mods.map((m) => m.version)).toEqual(["2", "2"]);
   expect(a.disk.units.has(gone)).toBe(false);
   expect(syncBefore(readMemory(null))).toBe(null);
+});
+
+test("only your own devices sync, whatever the other side wants", async () => {
+  const [a, b] = await pair();
+  a.disk.set(packKey(P), { info: info("Cozy"), mods: [] });
+  b.sync.setRole("A", "friend");
+  b.sync.setSync("A", true);
+  expect(b.state(a)).toBe("off");
+  a.sync.setSync("B", true);
+  await until(() => a.state(b) === "declined");
+  expect([b.asked, b.disk.units.size]).toEqual([[], 0]);
+  // Nobody said whose it is: asked about, but not turned on.
+  const c = new Phone("C", "cccccc");
+  connect(a, c);
+  a.sync.setRole("C", "mine");
+  await until(() => c.state(a) === "off");
+  a.sync.setSync("C", true);
+  await until(() => c.state(a) === "asked");
+  expect(c.asked).toEqual(["A"]);
+  c.sync.setSync("A", true);
+  await sleep(40);
+  expect([c.state(a), c.disk.units.size]).toEqual(["asked", 0]);
+  c.sync.setRole("A", "friend");
+  await until(() => a.state(c) === "declined");
+  expect(c.disk.units.size).toBe(0);
+});
+
+test("a device that becomes a friend stops syncing, also when it isn't here", async () => {
+  const [a, b] = await synced();
+  a.disk.set(packKey(P), { info: info("Cozy"), mods: [] });
+  await quiet([a, b]);
+  a.sync.setRole("B", "friend");
+  await until(() => b.state(a) === "declined");
+  edit(b, (p) => void (p.info.version = "9"));
+  edit(a, (p) => void (p.info.version = "2"));
+  await sleep(60);
+  expect([pack(a).info.version, pack(b).info.version]).toEqual(["2", "9"]);
+
+  const [x, y] = await synced();
+  disconnect(x, y);
+  expect(x.sync.away).toMatchObject([{ id: "B", role: "mine" }]);
+  x.sync.setRole("B", "friend");
+  expect(x.engine.away).toEqual([]);
+  connect(x, y);
+  await until(() => y.state(x) === "declined");
+  expect(x.state(y)).toBe("off");
+  disconnect(x, y);
+  x.sync.forget("B");
+  expect([x.sync.away, x.sync.role("B")]).toEqual([[], undefined]);
+});
+
+test("a friend only gets what they may have, in packs and in releases", async () => {
+  const [a, b] = await pair();
+  const mods = [newMod({ name: "Sodium", note: "secret" })];
+  const version = (v: string, archived: boolean): Snapshot => ({ version: v, date: "", minecraft: "", loader: "Fabric", loaderVersion: "", note: "For all", changes: ["Sodium added", "Config a changed"], mods, configs: [{ path: "a", sum: "1" }], title: "", archived, files: [{ path: "a", text: "1" }] });
+  const full = (): Bundle => ({ id: P, units: { [packKey(P)]: { info: info("Cozy"), mods }, [configKey(P, "a")]: { text: "1", mod: "", note: "secret" }, [versionKey(P, "1")]: version("1", false), [versionKey(P, "0")]: version("0", true) } });
+  const offer = { id: P, name: "Cozy", minecraft: "", loader: "Fabric", version: "1", mods: 1, configs: 1, versions: 2, follow: false };
+  const get = async () => {
+    const n = b.got.length;
+    expect(await a.sync.share("B", offer, full())).toBe("sent");
+    await until(() => b.got.length > n);
+    return b.got[n][0];
+  };
+  expect(await get()).toMatchObject({ units: full().units });
+  expect((await get()).limits).toBe(undefined);
+
+  a.sync.setRole("B", "friend");
+  const some = await get();
+  expect(Object.keys(some.units)).toEqual([packKey(P), configKey(P, "a"), versionKey(P, "1")]);
+  expect(JSON.stringify(some)).not.toContain("secret");
+  expect(some.limits).toEqual({ configs: true, notes: false });
+
+  a.sync.setAccess("B", { limits: { configs: false, notes: true } });
+  const bare = await get();
+  expect(Object.keys(bare.units)).toEqual([packKey(P), versionKey(P, "1")]);
+  expect(bare.units[versionKey(P, "1")]).toMatchObject({ files: [], configs: [], changes: ["Sodium added"], note: "For all" });
+  expect(JSON.stringify(bare)).toContain("secret");
+
+  // Releases are fetched later, and go through the same.
+  a.release = { version: "1.1.0", date: "" };
+  a.sync.memory.followers[P] = { "B/bbbbbb": "B" };
+  a.releaseUnits = full().units;
+  expect(Object.keys((await b.sync.getRelease("A", P, []))!.units)).toEqual([packKey(P), versionKey(P, "1")]);
+
+  // Who isn't chosen yet is treated like a friend.
+  const c = new Phone("C", "cccccc");
+  connect(a, c);
+  await until(() => a.state(c) === "off");
+  await a.sync.share("C", offer, full());
+  await until(() => c.got.length === 1);
+  expect(JSON.stringify(c.got[0])).not.toContain("secret");
+  expect(c.got[0][0].units[versionKey(P, "0")]).toBe(undefined);
+});
+
+test("a friend who may not send is turned down without a question", async () => {
+  const [a, b] = await pair();
+  const offer = { id: P, name: "Cozy", minecraft: "", loader: "Fabric", version: "1", mods: 0, configs: 0, versions: 0, follow: false };
+  b.sync.setRole("A", "friend");
+  b.sync.setAccess("A", { sends: false });
+  expect(await a.sync.share("B", offer, { id: P, units: { [packKey(P)]: { info: info("Cozy"), mods: [] } } })).toBe("no");
+  expect([b.offered, b.got.length]).toEqual([0, 0]);
+  b.sync.setRole("A", "mine"); // what was chosen for a friend doesn't count for your own
+  expect(await a.sync.share("B", offer, { id: P, units: { [packKey(P)]: { info: info("Cozy"), mods: [] } } })).toBe("sent");
+  expect(b.offered).toBe(1);
+});
+
+test("a new device after Connect is asked about, once, and a known one isn't", async () => {
+  const [a, b] = [new Phone("A", "aaaaaa"), new Phone("B", "bbbbbb")];
+  a.sync.expect("friend");
+  connect(a, b);
+  await until(() => a.arrived.length > 0 && b.state(a) === "off");
+  expect([a.arrived, b.arrived, a.sync.role("B")]).toEqual([[["B", "friend"]], [], undefined]);
+  a.sync.setRole("B", "mine");
+  a.sync.expect("friend");
+  disconnect(a, b);
+  connect(a, b);
+  await until(() => a.state(b) === "off");
+  await sleep(20);
+  expect([a.arrived.length, a.sync.role("B")]).toEqual([1, "mine"]);
+});
+
+test("what is remembered about people is checked", () => {
+  const { people } = readMemory({ people: { a: { name: "A", role: "friend", sends: false, limits: { configs: false } }, b: { role: "admin" }, c: 1, d: { name: "D", role: "mine" } } });
+  expect(people).toEqual({ a: { name: "A", role: "friend", sends: false, limits: { configs: false, notes: false } }, d: { name: "D", role: "mine", sends: true, limits: { configs: true, notes: false } } });
+  expect(readMemory({ people: [] }).people).toEqual({});
 });

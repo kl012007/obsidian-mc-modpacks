@@ -1,5 +1,5 @@
 import type { LanLinkSync, SyncBefore, SyncChange, SyncDevice, SyncEntry, SyncOptions, SyncStore } from "obsidian-lan-link/src/client";
-import { checkUnit, Key, mergePacks, newId, packKey, PackUnit, readKey, sumOf, Unit } from "./units";
+import { checkUnit, Key, Limits, limitUnits, mergePacks, newId, packKey, PackUnit, readKey, sumOf, Unit } from "./units";
 
 export type { SyncState } from "obsidian-lan-link/src/client";
 export interface Peer {
@@ -57,7 +57,21 @@ export class PackStore implements SyncStore<Unit> {
   }
 }
 
+/** Whose device it is. Until someone says so, it is treated like a friend's. */
+export type Role = "mine" | "friend";
+export interface Person {
+  name: string;
+  role: Role;
+  /** They may send packs to this device. Each one is asked about anyway. */
+  sends: boolean;
+  /** What they get of a pack that is sent to them, or of its releases. */
+  limits: Limits;
+}
+const STRANGER = { sends: true, limits: { configs: true, notes: false } };
+
 export interface Memory {
+  /** By LAN Link's id, which a device can't make up. */
+  people: Record<string, Person>;
   /** Who may get new releases of a pack: names by device, by the pack's id. */
   followers: Record<string, Record<string, string>>;
   /** The only device that new releases of a pack are taken from. */
@@ -69,7 +83,12 @@ export interface Memory {
 }
 export function readMemory(saved: unknown): Memory {
   const m = saved && typeof saved === "object" ? (saved as Partial<Memory>) : {};
-  return { ...m, followers: m.followers ?? {}, sources: m.sources ?? {} };
+  const people = Object.entries(isObject(m.people) ? m.people : {}).flatMap(([id, p]): [string, Person][] => {
+    if (!isObject(p) || (p.role !== "mine" && p.role !== "friend")) return [];
+    const limits = (isObject(p.limits) ? p.limits : {}) as Partial<Limits>;
+    return [[id, { name: String(p.name), role: p.role, sends: p.sends !== false, limits: { configs: limits.configs !== false, notes: limits.notes === true } }]];
+  });
+  return { ...m, people: Object.fromEntries(people), followers: m.followers ?? {}, sources: m.sources ?? {} };
 }
 export function syncBefore({ device, partners, gone }: Memory): SyncBefore | null {
   if (typeof device !== "string") return null;
@@ -97,7 +116,7 @@ export interface Offer {
   /** The other device can get later releases too. */
   follow: boolean;
 }
-export type Bundle = { id: string; units: Record<Key, Unit>; follow?: boolean };
+export type Bundle = { id: string; units: Record<Key, Unit>; follow?: boolean; /** What the sender kept. Nothing, if this isn't there. */ limits?: Limits };
 export interface Release {
   version: string;
   date: string;
@@ -108,14 +127,28 @@ export interface Device extends Omit<SyncDevice, "waiting" | "skipped"> {
   /** Ids of packs with changes that wait to be accepted. */
   waiting: string[];
   skipped: number;
+  /** Nobody said yet whose it is if this isn't there. */
+  role?: Role;
+}
+/** A device that isn't connected now. */
+export interface Away {
+  /** LAN Link's id. */
+  id: string;
+  name: string;
+  role: Role;
+  /** When it was last in sync, or 0. */
+  last: number;
 }
 
 const PATIENCE = 60_000;
+/** How long a tap on Connect says whose device comes next. */
+const EXPECTED = 10 * 60_000;
 const ID = /^[a-z0-9]{6,40}$/;
 const has = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 /** LAN Link's id proves which device it is, and the other one tells vaults on it apart. */
 const keyOf = (d: Pick<SyncDevice, "id" | "device">): string => `${d.id}/${d.device}`;
+const isOf = (key: string, id: string): boolean => key.slice(0, key.lastIndexOf("/")) === id;
 const packsOf = (keys: Key[]): string[] => [...new Set(keys.map((k) => readKey(k)!.id))];
 
 /** Syncing all packs, which LAN Link does, and sending a single one to someone, with its new releases. */
@@ -126,6 +159,7 @@ export class Sync {
   private offers = new Map<string, { peer: string; answer: (a: Answer) => void }>();
   private awaited = new Map<string, { peer: string; done: (b: Bundle | null) => void }>();
   private asking = new Set<string>();
+  private expected: { role: Role; until: number } | null = null;
 
   constructor(
     store: Store,
@@ -137,6 +171,8 @@ export class Sync {
       offered(offer: Offer, from: Peer): Promise<Answer>;
       /** Another device turned on syncing with this one. */
       asked(from: Peer): void;
+      /** A new device came after someone tapped Connect for one of theirs, or a friend's. */
+      arrived(device: Peer, expected: Role): void;
       received(bundle: Bundle, as: Answer, from: Peer): Promise<void>;
       problem(e: unknown): void;
       /** Changes from a manual device wait to be looked at. */
@@ -156,11 +192,18 @@ export class Sync {
       before: () => syncBefore(memory),
       changed: () => {
         this.dropMissing();
+        this.settle();
         hooks.changed();
       },
-      asked: ({ id, name }) => hooks.asked({ id, name }),
+      asked: ({ id, name }) => (this.role(id) === "friend" ? this.engine()?.decline(id) : hooks.asked({ id, name })),
       waiting: (d) => hooks.waiting({ id: d.id, name: d.name }, packsOf(d.waiting).length),
-      met: (d) => this.askLatest(d.id),
+      met: (d) => {
+        this.askLatest(d.id);
+        if (this.role(d.id) || !this.expected) return;
+        const { role, until } = this.expected;
+        this.expected = null;
+        if (Date.now() < until) hooks.arrived({ id: d.id, name: d.name }, role);
+      },
       // A whole pack only arrives if someone here said yes to it.
       takes: (kind, d) => !kind.startsWith("pack ") || this.awaited.get(kind.slice(5))?.peer === d.id,
       heard: (kind, data, d) => this.heard(kind, data, d),
@@ -168,14 +211,68 @@ export class Sync {
   }
 
   get devices(): Device[] {
-    return (this.engine()?.devices ?? []).map((d) => ({ ...d, waiting: packsOf(d.waiting), skipped: packsOf(d.skipped).length }));
+    return (this.engine()?.devices ?? []).map((d) => ({ ...d, waiting: packsOf(d.waiting), skipped: packsOf(d.skipped).length, role: this.role(d.id) }));
   }
-  /** Devices that syncing is turned on for, but that aren't here at the moment. */
-  get away(): { key: string; name: string; last: number }[] {
-    return this.engine()?.away ?? [];
+
+  // Whose device it is
+
+  role(id: string): Role | undefined {
+    return has(this.memory.people, id) ? this.memory.people[id].role : undefined;
+  }
+  person(id: string): Pick<Person, "sends" | "limits"> {
+    return has(this.memory.people, id) ? this.memory.people[id] : STRANGER;
+  }
+  /** Your own devices get everything. */
+  limits(id: string): Limits | undefined {
+    return this.role(id) === "mine" ? undefined : this.person(id).limits;
+  }
+  /** The next new device is probably one of these. */
+  expect(role: Role): void {
+    this.expected = { role, until: Date.now() + EXPECTED };
+  }
+  setRole(id: string, role: Role): void {
+    const name = this.device(id)?.name ?? (has(this.memory.people, id) ? this.memory.people[id].name : "");
+    this.memory.people[id] = { sends: STRANGER.sends, limits: { ...STRANGER.limits }, ...(has(this.memory.people, id) ? this.memory.people[id] : {}), name, role };
+    if (role === "friend") this.stopSync(id);
+    this.hooks.save();
+    this.hooks.changed();
+  }
+  setAccess(id: string, change: Partial<Pick<Person, "sends" | "limits">>): void {
+    if (!has(this.memory.people, id)) return;
+    Object.assign(this.memory.people[id], change);
+    this.hooks.save();
+    this.hooks.changed();
+  }
+  /** Also with other vaults on that device, and it's told so if it waits for this. */
+  private stopSync(id: string): void {
+    const s = this.device(id);
+    if (s && s.state !== "off" && s.state !== "absent") this.engine()?.decline(id);
+    for (const { key } of this.partnersOf(id)) this.engine()?.forget(key);
+  }
+  private partnersOf(id: string): { key: string; name: string; last: number }[] {
+    return (this.engine()?.away ?? []).filter((a) => isOf(a.key, id));
+  }
+  /** Only your own devices sync. Up to 1.3.0 there was no such choice, so those that sync already are yours. */
+  private settle(): void {
+    const { people } = this.memory;
+    const now = JSON.stringify(people);
+    const syncs = (this.engine()?.devices ?? []).filter((d) => ["waiting", "declined", "syncing", "synced", "review", "failed"].includes(d.state));
+    const away = (this.engine()?.away ?? []).map(({ key, name }) => ({ id: key.slice(0, key.lastIndexOf("/")), name }));
+    for (const { id, name } of [...syncs, ...away]) {
+      if (!this.role(id)) people[id] = { name, role: "mine", sends: STRANGER.sends, limits: { ...STRANGER.limits } };
+      else if (this.role(id) === "friend") this.stopSync(id);
+    }
+    for (const d of this.engine()?.devices ?? []) if (has(people, d.id)) people[d.id].name = d.name;
+    if (JSON.stringify(people) !== now) this.hooks.save();
+  }
+  /** Known devices that aren't here at the moment. */
+  get away(): Away[] {
+    return Object.entries(this.memory.people)
+      .filter(([id]) => !this.device(id))
+      .map(([id, { name, role }]) => ({ id, name, role, last: Math.max(0, ...this.partnersOf(id).map((p) => p.last)) }));
   }
   setSync(peer: string, on: boolean): void {
-    this.engine()?.setSync(peer, on);
+    if (!on || this.role(peer) === "mine") this.engine()?.setSync(peer, on);
   }
   /** On manual, changes that come from this device wait until someone accepts them. */
   setManual(peer: string, on: boolean): void {
@@ -202,8 +299,13 @@ export class Sync {
   retry(peer: string): void {
     this.engine()?.syncNow(peer);
   }
-  forget(key: string): void {
-    this.engine()?.forget(key);
+  /** As if it had never been here. */
+  forget(id: string): void {
+    this.stopSync(id);
+    delete this.memory.people[id];
+    for (const [pack, key] of this.followed(id)) delete this.memory.followers[pack][key];
+    this.hooks.save();
+    this.hooks.changed();
   }
   /** Writes notes while no sync does. */
   quietly<T>(run: () => Promise<T>): Promise<T> {
@@ -260,9 +362,18 @@ export class Sync {
     }
   }
 
+  /** Only leaves what this device may have. Everything that goes out as a whole pack comes through here. */
+  private limited(peer: string, bundle: Bundle): Bundle {
+    const limits = this.limits(peer);
+    return limits ? { ...bundle, units: limitUnits(bundle.units, limits), limits } : bundle;
+  }
+
   /** Offers a pack, and sends it if the other side wants it. */
-  async share(peer: string, offer: Offer, bundle: Bundle): Promise<"sent" | "no" | "failed"> {
+  async share(peer: string, pack: Offer, full: Bundle): Promise<"sent" | "no" | "failed"> {
     const id = newId();
+    const bundle = this.limited(peer, full);
+    const many = (kind: string) => Object.keys(bundle.units).filter((k) => k.startsWith(kind)).length;
+    const offer: Offer = { ...pack, configs: many("c:"), versions: many("v:") };
     const answer = await new Promise<Answer | null>((answer) => {
       this.offers.set(id, { peer, answer });
       void this.say(peer, "offer", { id, pack: offer }).then((ok) => ok || (this.offers.delete(id), answer(null)));
@@ -283,7 +394,7 @@ export class Sync {
     const pack = m.pack as Record<string, unknown> | null;
     if (!ID.test(id) || !isObject(pack) || !readKey(packKey(String(pack.id)))) return;
     // One question at a time from each device.
-    if (this.asking.has(s.id)) return void this.say(s.id, "answer", { id, as: "no" });
+    if ((this.role(s.id) !== "mine" && !this.person(s.id).sends) || this.asking.has(s.id)) return void this.say(s.id, "answer", { id, as: "no" });
     this.asking.add(s.id);
     const short = (v: unknown) => (typeof v === "string" ? v.slice(0, 100) : "");
     const size = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : 0);
@@ -317,6 +428,10 @@ export class Sync {
   }
   private follows(s: SyncDevice, pack: string): boolean {
     return !!s.device && has(this.memory.sources, pack) && this.memory.sources[pack] === keyOf(s);
+  }
+  /** Packs that a device gets new releases of, each with its key for `unfollow`. */
+  followed(id: string): [pack: string, key: string][] {
+    return Object.entries(this.memory.followers).flatMap(([pack, keys]) => Object.keys(keys).filter((key) => isOf(key, id)).map((key): [string, string] => [pack, key]));
   }
   /** The device that new releases of a pack come from, if it's connected. */
   source(pack: string): Peer | null {
@@ -357,7 +472,7 @@ export class Sync {
     const [id, pack] = [String(m.id), String(m.pack)];
     if (!ID.test(id)) return;
     const bundle = this.mayFollow(s, pack) ? await this.hooks.release(pack, Array.isArray(m.have) ? (m.have as unknown[]).map(String) : []) : null;
-    if (!bundle || !(await this.say(s.id, `pack ${id}`, bundle))) void this.say(s.id, "answer", { id, as: "no" });
+    if (!bundle || !(await this.say(s.id, `pack ${id}`, this.limited(s.id, bundle)))) void this.say(s.id, "answer", { id, as: "no" });
   }
 }
 
@@ -369,5 +484,6 @@ export function checkBundle(d: Record<string, unknown>): Bundle | null {
     const unit = key && key.id === id ? checkUnit(key.kind, u) : null;
     if (unit) units[k] = unit;
   }
-  return units[packKey(id)] ? { id, units, follow: d.follow === true } : null;
+  const limits = isObject(d.limits) ? { configs: d.limits.configs === true, notes: d.limits.notes === true } : undefined;
+  return units[packKey(id)] ? { id, units, follow: d.follow === true, ...(limits && { limits }) } : null;
 }

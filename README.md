@@ -14,6 +14,7 @@ Your Minecraft modpacks in Obsidian: which platform and version each one uses, i
 - **Saved versions** with a list of what changed, and a way back.
 - **Releases** for packs that you want them for: a page like on GitHub, with notes, configs and an archive.
 - **Sync and share over Wi-Fi** with [LAN Link](https://github.com/kl012007/obsidian-lan-link) 1.0.0 or newer. Every device needs Modpack Tracker 1.2 or newer for this. Changes arrive automatically, or wait until you accept them. No account or server.
+- **Your devices and friends apart.** Your own can keep everything in sync. Friends only get the packs that you send, and you choose whether configs and your notes go along.
 - **Plain notes.** Mods are a normal table, so everything is readable and can be changed without the plugin.
 
 Each pack gets its own small landscape. The more mods it has, the more ores are in the ground.
@@ -39,7 +40,7 @@ Every feature is explained in the **[guide](docs/README.md)**:
 - [Getting started](docs/getting-started.md), with all commands and settings
 - [Packs](docs/packs.md), [mods](docs/mods.md) and [configs](docs/configs.md)
 - [Versions and releases](docs/versions.md), with the archive
-- [Sync and share](docs/sync.md), automatic or manual, and following releases
+- [Sync and share](docs/sync.md), with your devices and friends, automatic or manual, and following releases
 - [Notes and files](docs/files.md), to edit packs by hand
 - [When something is wrong](docs/help.md)
 
@@ -66,6 +67,7 @@ In Obsidian 1.16.2 on Linux, with the phone layout that Obsidian can imitate the
 - Sending a pack and syncing between two copies of Obsidian on one computer with LAN Link 0.8.0. The address check in LAN Link was changed for this, because the computer had no Wi-Fi address.
 - Releases, the archive, following releases, and manual sync, in the same way.
 - Those were with version 1.1. The sync of 1.2, which is part of LAN Link now, was tested in the same way for a new pack, changes on both devices while apart, a restart, and updating both from 1.1. Sending, following and manual sync were only tested automatically with it.
+- Version 1.4 with LAN Link 1.1.0, in the same way: connecting as your own device and as a friend, moving between the two, sending with and without configs and notes, a friend who may not send, following releases, and updating from 1.1.
 - Automatic tests for reading files, versions, changes, releases, Modrinth, and syncing between devices with changes at random and a connection that drops.
 
 **Not tested yet:** installing an exported `.mrpack` in a launcher (looking up its files was tried with live answers, the rest with automatic tests), a real iPhone or Android phone, Windows and macOS, a real Wi-Fi between separate devices, and packs exported by the real Modrinth, CurseForge, Prism and MultiMC apps. Those were only tested with small files in the same format.

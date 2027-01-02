@@ -9,7 +9,7 @@ What each part does, one page per topic.
 | [Mods](mods.md) | Adding mods, Modrinth, update checks, categories and sides |
 | [Configs](configs.md) | Keeping config files and copying them back |
 | [Versions and releases](versions.md) | Simple versions, the release page, the archive |
-| [Sync and share](sync.md) | Sending a pack, syncing all packs, automatic or manual, following releases |
+| [Sync and share](sync.md) | Your devices and friends, sending a pack, syncing all packs, automatic or manual, following releases |
 | [Notes and files](files.md) | How everything is stored, and how to edit it by hand |
 | [When something is wrong](help.md) | Common problems and what to do |
 

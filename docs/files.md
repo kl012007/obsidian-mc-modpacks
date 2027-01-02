@@ -62,4 +62,4 @@ Each release has a copy of all configs, so many releases of a pack with many con
 
 ## Outside the vault's notes
 
-Which devices you sync with, automatic or manual, and who can get your releases is only kept on the device itself. It isn't copied along with the vault.
+Which devices are yours or a friend's, what each friend can do, which ones you sync with, automatic or manual, and who can get your releases is only kept on the device itself. It isn't copied along with the vault.

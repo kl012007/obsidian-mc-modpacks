@@ -1,9 +1,9 @@
 import { App, FrontMatterCache, normalizePath, parseYaml, stringifyYaml, TFile, TFolder } from "obsidian";
-import { Change, compare, describe, describeInfo, sortMods, State } from "./changes";
+import { Change, compare, describe, describeInfo, findMod, sortMods, State } from "./changes";
 import { guessMod } from "./import";
 import { checksum, Config, fileName, Mod, PackInfo, readConfigBody, readInfo, readMods, readSection, readSnapshot, replaceMods, SIMPLE, Snapshot, writeConfigBody, writeInfo, writeSnapshotBody } from "./pack";
 import type { Answer, Bundle, Entry, Release, Store } from "./sync";
-import { ConfigUnit, configKey, Key, mergePacks, newId, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "./units";
+import { ConfigUnit, configKey, Limits, limitUnits, Key, mergePacks, newId, packKey, PackUnit, readKey, sumOf, Unit, versionKey } from "./units";
 import { compareVersions } from "./versions";
 
 export interface ConfigNote extends Config {
@@ -341,6 +341,17 @@ export class Library implements Store {
     await this.addSnapshot(path, this.snapshot(pack, { version, title: "Saved automatically", archived: true }));
   }
 
+  /** If the sender keeps their notes, the ones here stay. */
+  private keepNotes(fresh: Mod[], old: Mod[], limits?: Limits): Mod[] {
+    return !limits || limits.notes ? fresh : fresh.map((m) => ({ ...m, note: old[findMod(old, m)]?.note ?? "" }));
+  }
+  /** Whether what is here is the same as what was sent, apart from what the sender kept. */
+  private isHere(key: Key, kind: "p" | "c" | "v", sent: Unit, limits?: Limits): boolean {
+    const here = this.get(key);
+    const same = here && (limits ? limitUnits({ [key]: here }, limits)[key] : here);
+    return !!same && sumOf(kind, same) === sumOf(kind, sent);
+  }
+
   /** The newest release of a pack that others can get. */
   latest(id: string): Release | null {
     const pack = this.byId(id);
@@ -363,7 +374,7 @@ export class Library implements Store {
   }
 
   /** Brings a pack to a newer release. What was changed here since the last one stays, unless the release changes the same thing. */
-  async pull(path: string, { id, units }: Bundle): Promise<void> {
+  async pull(path: string, { id, units, limits }: Bundle): Promise<void> {
     await this.prepare();
     await this.keepOld(path);
     const pack = this.pack(path);
@@ -371,13 +382,13 @@ export class Library implements Store {
     if (!pack || !theirs) throw new Error("This pack is gone.");
     const base = pack.snapshots.find((s) => s.version === pack.info.originVersion && !s.archived) ?? pack.snapshots.find((s) => s.version === pack.info.originVersion);
     const at = (v: Pick<PackInfo, "version" | "minecraft" | "loader" | "loaderVersion">): PackInfo => ({ ...pack.info, version: v.version, minecraft: v.minecraft, loader: v.loader, loaderVersion: v.loaderVersion });
-    const merged = mergePacks(base && { info: at(base), mods: base.mods }, { info: pack.info, mods: pack.mods }, { info: at(theirs.info), mods: theirs.mods }, true);
+    const merged = mergePacks(base && { info: at(base), mods: base.mods }, { info: pack.info, mods: pack.mods }, { info: at(theirs.info), mods: this.keepNotes(theirs.mods, pack.mods, limits) }, true);
     const before = new Map(base?.configs.map((c) => [c.path, c.sum]));
     const after = new Set<string>();
     for (const [k, unit] of Object.entries(units)) {
       const { kind, rest } = readKey(k)!;
       const key = kind === "c" ? configKey(pack.id, rest) : versionKey(pack.id, rest);
-      if (kind === "v" && this.index().get(key)?.sum !== sumOf("v", unit)) await this.put(key, unit, true);
+      if (kind === "v" && !this.isHere(key, "v", unit, limits)) await this.put(key, unit, true);
       if (kind !== "c") continue;
       after.add(rest);
       const mine = pack.configs.find((c) => c.path === rest);
@@ -387,7 +398,7 @@ export class Library implements Store {
       const { text, mod, note } = unit as ConfigUnit;
       await this.put(key, { text, mod: mine?.mod || mod, note: mine?.note || note }, !!mine && mine.sum !== before.get(rest));
     }
-    await this.trash(pack.configs.filter((c) => !after.has(c.path) && before.get(c.path) === c.sum).map((c) => c.file));
+    if (limits?.configs !== false) await this.trash(pack.configs.filter((c) => !after.has(c.path) && before.get(c.path) === c.sum).map((c) => c.file));
     await this.saveMods(path, () => merged.mods);
     await this.write(path, { props: (props) => writeInfo(props, { ...merged.info, version: theirs.info.version, originVersion: theirs.info.version }) });
     await this.archiveOld(path, theirs.info.version);
@@ -570,7 +581,7 @@ export class Library implements Store {
 
   /** Saves a pack that someone sent. With `follow`, it gets their new releases later. Gives back its note. */
   async receive(bundle: Bundle, as: Answer, from = ""): Promise<string> {
-    const { id, units, follow } = bundle;
+    const { id, units, follow, limits } = bundle;
     const old = as === "update" ? this.has(id) : undefined;
     if (old && follow && old.info.originId === id) return (await this.pull(old.file, bundle), old.file);
     if (old) await this.keepOld(old.file);
@@ -579,13 +590,14 @@ export class Library implements Store {
     const sent = units[packKey(id)] as PackUnit;
     const { releases, autoArchive, origin, originId, originVersion } = old?.info ?? { ...SIMPLE };
     const extra = follow ? { releases: true, autoArchive, origin: from, originId: id, originVersion: sent.info.version } : { releases, autoArchive, origin, originId, originVersion };
-    units[packKey(id)] = { info: { ...sent.info, ...extra }, mods: sent.mods };
+    units[packKey(id)] = { info: { ...sent.info, ...extra }, mods: this.keepNotes(sent.mods, old?.mods ?? [], limits) };
     const order = (k: Key) => (k.startsWith("p:") ? 0 : 1);
     for (const [k, unit] of Object.entries(units).sort(([a], [b]) => order(a) - order(b))) {
       const { kind, rest } = readKey(k)!;
       const key = kind === "p" ? packKey(mine) : kind === "c" ? configKey(mine, rest) : versionKey(mine, rest);
-      const now = this.index().get(key);
-      if (now?.sum !== sumOf(kind, unit)) await this.put(key, unit, !!now);
+      const now = this.get(key);
+      if (kind === "c" && now && limits?.notes === false) (unit as ConfigUnit).note = (now as ConfigUnit).note;
+      if (!this.isHere(key, kind, unit, kind === "v" ? limits : undefined)) await this.put(key, unit, !!now);
     }
     return this.byId(mine)!.file;
   }
